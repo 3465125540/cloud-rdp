@@ -206,14 +206,19 @@ function Invoke-RustDeskCliAsSystem {
     try {
         $lines | Out-File -LiteralPath $wrap -Encoding UTF8
         $tn = "CloudRDP-RustDeskCli-$tag"
-        schtasks /create /tn $tn /tr ("powershell -NoProfile -ExecutionPolicy Bypass -File `"" + $wrap + "`"") `
-                 /sc once /st 00:00 /ru SYSTEM /f 2>&1 | Out-Null
-        schtasks /run /tn $tn 2>&1 | Out-Null
+        # ★ 用 Register-ScheduledTask（不是 schtasks.exe）——
+        #   0b2 的 CloudRDP-UUHandover 就是用它，能活过 GHA 的 step/job object；
+        #   而 schtasks.exe 的 /tr 引号在 pwsh 里容易错，任务起了但命令没跑，白等超时。
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+                    -Argument ("-NoProfile -ExecutionPolicy Bypass -File `"" + $wrap + "`"")
+        $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        Register-ScheduledTask -TaskName $tn -Action $action -Principal $principal -Force -ErrorAction Stop | Out-Null
+        Start-ScheduledTask -TaskName $tn -ErrorAction Stop
         for ($i = 0; $i -lt $TimeoutSec; $i++) {
             Start-Sleep -Seconds 1
             if (Test-Path -LiteralPath $outF) { Start-Sleep -Seconds 1; break }
         }
-        schtasks /delete /tn $tn /f 2>&1 | Out-Null
+        Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $outF) {
             $r = ((Get-Content -LiteralPath $outF -Raw -ErrorAction SilentlyContinue) | Out-String).Trim()
             if (-not [string]::IsNullOrWhiteSpace($r)) { return $r }
@@ -349,7 +354,7 @@ if ($exe) {
 
     if (-not $NoSetCode -and -not $DryRun) {
         # 固定密码：SYSTEM 执行才写服务级配置
-        $pwOut = Invoke-RustDeskCliAsSystem -Exe $exe -CliArgs @('--password', $CustomCode) -TimeoutSec 60
+        $pwOut = Invoke-RustDeskCliAsSystem -Exe $exe -CliArgs @('--password', $CustomCode) -TimeoutSec 45
         $passwordSet = ($pwOut -match 'Done|EXIT=0')
         $cliNote = "password out=" + ($pwOut -replace "`r?`n", ' | ')
         Say ("固定密码设置结果：" + $(if ($passwordSet) { 'OK' } else { 'FAIL' }) + "（$($pwOut -replace "`r?`n",' ')）")
@@ -357,8 +362,8 @@ if ($exe) {
     } else { $passwordSet = $true }
 
     # 设备 ID：优先 SYSTEM CLI，其次读服务级配置里的 enc_id 解码结果
-    for ($i = 1; $i -le 3; $i++) {
-        $idOut = Invoke-RustDeskCliAsSystem -Exe $exe -CliArgs @('--get-id') -TimeoutSec 45
+    for ($i = 1; $i -le 2; $i++) {
+        $idOut = Invoke-RustDeskCliAsSystem -Exe $exe -CliArgs @('--get-id') -TimeoutSec 30
         Log ("get-id out=" + ($idOut -replace "`r?`n", ' | '))
         if ($idOut -match '([A-Za-z0-9]{6,20})') { $deviceId = $Matches[1]; break }
         Start-Sleep -Seconds 2
