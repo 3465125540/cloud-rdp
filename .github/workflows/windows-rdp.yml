@@ -375,7 +375,7 @@ jobs:
           Remove-Item $rdOut, $rdWrap -Force -ErrorAction SilentlyContinue
           @(
             '$ErrorActionPreference = "Continue"'
-            ("& '" + $rdScript + "' -LogPath '" + $env:CLOUDRDP_SYS_DIR + '\_state\rustdesk.log" *> "' + $rdOut + '"')
+            ("& `"" + $rdScript + "`" -LogPath `"" + (Join-Path $env:CLOUDRDP_SYS_DIR '_state\rustdesk.log') + "`" *> `"" + $rdOut + "`"")
             ('"EXIT=$LASTEXITCODE" | Out-File -FilePath "' + $rdOut + '" -Append -Encoding utf8')
           ) | Out-File -LiteralPath $rdWrap -Encoding UTF8
           $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -File "' + $rdWrap + '"')
