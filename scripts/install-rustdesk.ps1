@@ -255,15 +255,17 @@ function Install-RustDesk {
         Say '静默安装 RustDesk（--silent-install）...'
         # ★ 不用 -Wait：真机实测（SYSTEM / session 0）下 NSIS 安装器主进程不退出，
         #   -Wait 会永不返回 —— 这就是 0c1 之前卡满 20 分钟超时的真正原因。
-        #   改为 WaitForExit(3 分钟) 兜底；到时未退出也继续（此时 exe 通常已落盘）。
+        # ★ 也不要 WaitForExit 超时后 Kill：Kill 会把装到一半的安装打断（exe 落不了盘）。
+        #   正确做法：只轮询 exe 是否出现（最多 5 分钟），出现即认为装好，让安装进程自行收尾。
         $instSw = [System.Diagnostics.Stopwatch]::StartNew()
-        $proc = Start-Process -FilePath $tmp -ArgumentList '--silent-install' -PassThru -ErrorAction SilentlyContinue
-        if ($proc) {
-            $exited = $proc.WaitForExit(180000)
-            Log ("静默安装进程 exited=" + $exited + " elapsed=" + [int]$instSw.Elapsed.TotalSeconds + "s")
-            if (-not $exited) { try { $proc.Kill() } catch { } }
+        Start-Process -FilePath $tmp -ArgumentList '--silent-install' -ErrorAction SilentlyContinue | Out-Null
+        $instOk = $false
+        for ($k = 0; $k -lt 60; $k++) {
+            Start-Sleep -Seconds 5
+            if (Find-RustDeskExe) { $instOk = $true; break }
         }
-        Start-Sleep -Seconds 8
+        Log ("安装轮询 exe=" + $instOk + " elapsed=" + [int]$instSw.Elapsed.TotalSeconds + "s")
+        Start-Sleep -Seconds 5
     } catch {
         return [ordered]@{ ok = $false; exe = ''; note = ('下载/静默安装失败: ' + $_.Exception.Message) }
     }
