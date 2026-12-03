@@ -13,22 +13,29 @@
     主控端输入 100.x IP 即可直连，RustDesk 业务服务器不参与画面传输。
     判断直连：`tailscale ping <目标>`，看到 100.x 地址=直连，看到 DERP=中继。
 
+  ★ 关键实现（2026-12-03 真机踩坑）：
+    RustDesk 服务跑在 LocalService 账户，配置在
+      C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config\
+    GitHub Actions 的 0c1 是 runneradmin 运行 —— 直接 `rustdesk.exe --password` 会读
+    runneradmin 的空配置（日志：Empty source config, skipped），**密码根本不生效**。
+    所以 CLI（--password / --get-id）必须用 **SYSTEM 计划任务**执行，才会写到服务级配置。
+
   安装策略（分层，全部 fail-soft，绝不阻断开机）：
     ① 已装？ C:\Program Files\RustDesk\rustdesk.exe → 跳过下载
     ② GitHub Releases API 取最新 windows x86_64 资产 → 下载 rustdesk_setup.exe
-    ③ rustdesk.exe --silent-install（装系统服务）→ --install-service → 重启服务
-    ④ --password <固定码> 设永久密码；--get-id 取设备 ID
+    ③ --silent-install（装系统服务）→ 确保服务 Running
+    ④ SYSTEM 执行 --password <固定码> / --get-id
     ⑤ 写服务级 RustDesk2.toml 的 [options]：direct-server=Y / direct-access-port=21118
     ⑥ 重启服务让直连配置生效
 
 .NOTES
   环境变量：
-    CLOUDRDP_DATA_DIR      数据目录（兜底用），默认 D:\a\cloud-rdp
-    CLOUDRDP_RUSTDESK_CODE 固定密码（默认 a1234567；需 8~16 位含字母和数字）
+    CLOUDRDP_DATA_DIR         数据目录（兜底用），默认 D:\a\cloud-rdp
+    CLOUDRDP_RUSTDESK_CODE    固定密码（默认 a1234567；需 8~16 位含字母和数字）
     CLOUDRDP_RUSTDESK_MACHINE 机器标识覆盖（mail-test 单跑用）
-    RDP_USERNAME           被控账户（默认 a）
-    GITHUB_TOKEN           读 GitHub Releases API 用（认证限流 5000/h）
-    MAIL_*                 与 0e 步同一套 SMTP（默认不发信，0e 合并；-Mail 才单独发）
+    RDP_USERNAME              被控账户（默认 a）
+    GITHUB_TOKEN              读 GitHub Releases API 用（认证限流 5000/h）
+    MAIL_*                    与 0e 步同一套 SMTP（默认不发信，0e 合并；-Mail 才单独发）
   退出码：始终 0（安装/发信失败都不阻断开机）。
   状态写 <sysdir>\_state\rustdesk.json，并透出 RUSTDESK_REMOTE=OK|PARTIAL|FAIL 到 GITHUB_ENV。
   开关：CLOUDRDP_RUSTDESK_INSTALL=0 → 只读现有信息、不装；-SkipInstall / -NoSetCode / -NoMail / -Mail / -DryRun。
@@ -68,6 +75,10 @@ function Log([string]$m) {
 }
 function Set-GhEnv([string]$kv) {
     if ($env:GITHUB_ENV) { try { $kv | Out-File $env:GITHUB_ENV -Append -Encoding ascii } catch { } }
+}
+function Write-Status($obj) {
+    try { ($obj | ConvertTo-Json -Depth 6) | Out-File -LiteralPath $StatusFile -Encoding UTF8 -Force }
+    catch { Log ("写状态 JSON 失败: " + $_.Exception.Message) }
 }
 
 $rdpUser = if ($env:RDP_USERNAME) { [string]$env:RDP_USERNAME } else { 'a' }
@@ -120,7 +131,8 @@ function Find-RustDeskExe {
 }
 
 function Get-RustDeskLatestUrl {
-    # GitHub Releases API 取最新 windows x86_64 资产的 browser_download_url
+    # ★ 不要 return ,@(...) —— 那会返回「单元素数组包数组」，$pair[0] 变成数组再 [string] 成 "url name"。
+    #   用普通数组返回，调用方分别赋值。
     $headers = @{ 'User-Agent' = 'cloud-rdp-rustdesk' }
     if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
         $headers['Authorization'] = 'Bearer ' + $env:GITHUB_TOKEN
@@ -131,9 +143,89 @@ function Get-RustDeskLatestUrl {
         $asset = $rel.assets | Where-Object {
             $_.name -match 'x86_64' -and $_.name -match '\.exe$' -and $_.name -notmatch 'nightly'
         } | Select-Object -First 1
-        if ($asset) { return ,@($asset.browser_download_url, $asset.name) }
+        if ($asset) { return [pscustomobject]@{ url = [string]$asset.browser_download_url; name = [string]$asset.name } }
     } catch { Log ("releases API 失败: " + $_.Exception.Message) }
-    return ,@('', '')
+    return $null
+}
+
+function Ensure-RustDeskService {
+    foreach ($n in @('RustDesk', 'rustdesk')) {
+        $svc = Get-Service -Name $n -ErrorAction SilentlyContinue
+        if ($svc) {
+            if ($svc.Status -ne 'Running') {
+                try { Start-Service -Name $n -ErrorAction SilentlyContinue } catch { }
+                Start-Sleep -Seconds 3
+            }
+            $svc = Get-Service -Name $n -ErrorAction SilentlyContinue
+            return ($svc -and $svc.Status -eq 'Running')
+        }
+    }
+    return $false
+}
+
+function Restart-RustDeskService {
+    foreach ($n in @('RustDesk', 'rustdesk')) {
+        $svc = Get-Service -Name $n -ErrorAction SilentlyContinue
+        if ($svc) {
+            try { Restart-Service -Name $n -Force -ErrorAction SilentlyContinue } catch { }
+            Start-Sleep -Seconds 4
+            return $true
+        }
+    }
+    return $false
+}
+
+# ★ CLI 必须以 SYSTEM 运行，才会读写服务级配置（LocalService 账户）
+#   实现：写临时包装 ps1 → schtasks 创建 SYSTEM 一次性任务 → 运行 → 等输出 → 清理
+function Invoke-RustDeskCliAsSystem {
+    param(
+        [Parameter(Mandatory = $true)][string]$Exe,
+        [Parameter(Mandatory = $true)][string[]]$CliArgs,
+        [int]$TimeoutSec = 90
+    )
+    # ★ 若当前已是 SYSTEM（例如本脚本本身由 SYSTEM 任务拉起），直接调用即可 ——
+    #   SYSTEM 里再 schtasks 建 SYSTEM 任务会因任务名/权限失败。
+    try {
+        $who = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        if ($who -eq 'NT AUTHORITY\SYSTEM' -or $who -eq 'NT AUTHORITY\LOCAL SERVICE') {
+            $r = (& $Exe @CliArgs 2>&1 | Out-String).Trim()
+            Log ("CLI(SYSTEM direct) " + ($CliArgs -join ' ') + " => " + ($r -replace "`r?`n", ' | '))
+            return $r
+        }
+    } catch { }
+
+    $tag = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $wrap = Join-Path $env:TEMP ("rd-cli-$tag.ps1")
+    $outF = Join-Path $env:TEMP ("rd-cli-$tag.out")
+    $argLine = ($CliArgs | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ' '
+    $lines = @(
+        '$ErrorActionPreference = "Continue"'
+        ("& '" + ($Exe -replace "'", "''") + "' " + $argLine + " *> '" + ($outF -replace "'", "''") + "'")
+        '"EXIT=$LASTEXITCODE" | Out-File -FilePath "' + $outF + '" -Append -Encoding utf8'
+    )
+    try {
+        $lines | Out-File -LiteralPath $wrap -Encoding UTF8
+        $tn = "CloudRDP-RustDeskCli-$tag"
+        schtasks /create /tn $tn /tr ("powershell -NoProfile -ExecutionPolicy Bypass -File `"" + $wrap + "`"") `
+                 /sc once /st 00:00 /ru SYSTEM /f 2>&1 | Out-Null
+        schtasks /run /tn $tn 2>&1 | Out-Null
+        for ($i = 0; $i -lt $TimeoutSec; $i++) {
+            Start-Sleep -Seconds 1
+            if (Test-Path -LiteralPath $outF) { Start-Sleep -Seconds 1; break }
+        }
+        schtasks /delete /tn $tn /f 2>&1 | Out-Null
+        if (Test-Path -LiteralPath $outF) {
+            $r = ((Get-Content -LiteralPath $outF -Raw -ErrorAction SilentlyContinue) | Out-String).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($r)) { return $r }
+        }
+        # 兜底：schtasks 未产出结果时直接调用（可能写不到服务配置，但不让脚本崩）
+        try { return ((& $Exe @CliArgs 2>&1 | Out-String).Trim()) } catch { return '' }
+    } catch {
+        Log ("SYSTEM CLI 执行异常: " + $_.Exception.Message)
+        return ''
+    } finally {
+        Remove-Item -LiteralPath $wrap, $outF -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Install-RustDesk {
@@ -144,44 +236,29 @@ function Install-RustDesk {
         return [ordered]@{ ok = $false; exe = ''; note = 'CLOUDRDP_RUSTDESK_INSTALL=0，跳过安装' }
     }
 
-    $pair = Get-RustDeskLatestUrl
-    $url = [string]$pair[0]
-    $assetName = [string]$pair[1]
-    if (-not $url) { return [ordered]@{ ok = $false; exe = ''; note = '取不到 RustDesk 最新下载地址' } }
-
+    $asset = Get-RustDeskLatestUrl
+    if (-not $asset -or -not $asset.url) {
+        return [ordered]@{ ok = $false; exe = ''; note = '取不到 RustDesk 最新下载地址' }
+    }
     $tmp = Join-Path $env:TEMP 'rustdesk_setup.exe'
     try {
-        Say "下载 RustDesk：$assetName"
-        Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop
+        Say ("下载 RustDesk：" + $asset.name)
+        Invoke-WebRequest -Uri $asset.url -OutFile $tmp -UseBasicParsing -TimeoutSec 180 -ErrorAction Stop
         if ((Get-Item -LiteralPath $tmp).Length -lt 5MB) {
             return [ordered]@{ ok = $false; exe = ''; note = '下载文件小于 5MB，疑似失败' }
         }
         Say '静默安装 RustDesk（--silent-install）...'
-        $p = Start-Process -FilePath $tmp -ArgumentList '--silent-install' -Wait -PassThru
+        Start-Process -FilePath $tmp -ArgumentList '--silent-install' -Wait | Out-Null
         Start-Sleep -Seconds 5
     } catch {
         return [ordered]@{ ok = $false; exe = ''; note = ('下载/静默安装失败: ' + $_.Exception.Message) }
     }
 
     $exe = Find-RustDeskExe
-    if (-not $exe) { return [ordered]@{ ok = $false; exe = ''; note = '静默安装后找不到 rustdesk.exe（可能有界目录外）' } }
+    if (-not $exe) { return [ordered]@{ ok = $false; exe = ''; note = '静默安装后找不到 rustdesk.exe' } }
     try { & $exe --install-service 2>&1 | Out-Null } catch { }
     Start-Sleep -Seconds 3
-    return [ordered]@{ ok = $true; exe = $exe; note = ('已安装 ' + $assetName) }
-}
-
-function Restart-RustDeskService {
-    foreach ($n in @('RustDesk', 'rustdesk')) {
-        try {
-            $svc = Get-Service -Name $n -ErrorAction SilentlyContinue
-            if ($svc) {
-                Restart-Service -Name $n -Force -ErrorAction SilentlyContinue
-                Start-Sleep -Seconds 3
-                return $true
-            }
-        } catch { }
-    }
-    return $false
+    return [ordered]@{ ok = $true; exe = $exe; note = ('已安装 ' + $asset.name) }
 }
 
 # ---------------------------------------------------------------- 直连配置（教程核心：direct-server=Y）
@@ -193,7 +270,7 @@ function Get-RustDeskConfigDir {
         $u = Join-Path $env:APPDATA 'RustDesk\config'
         if (Test-Path -LiteralPath $u) { return $u }
     }
-    return $svc   # 都不存在时仍返回服务路径，后面 New-Item 会建
+    return $svc
 }
 
 function Set-RustDeskDirectAccess {
@@ -201,10 +278,10 @@ function Set-RustDeskDirectAccess {
     $toml = Join-Path $dir 'RustDesk2.toml'
     try { New-Item -ItemType Directory -Force -Path $dir | Out-Null } catch { }
     $wanted = [ordered]@{
-        'direct-server'        = 'Y'
-        'direct-access-port'   = $DirectPort
-        'approve-mode'         = 'password'
-        'verification-method'  = 'use-permanent-password'
+        'direct-server'       = 'Y'
+        'direct-access-port'  = $DirectPort
+        'approve-mode'        = 'password'
+        'verification-method' = 'use-permanent-password'
     }
     $lines = @()
     if (Test-Path -LiteralPath $toml) {
@@ -212,7 +289,12 @@ function Set-RustDeskDirectAccess {
     }
     $hasOptions = $false
     foreach ($l in $lines) { if ([string]$l -match '^\s*\[options\]') { $hasOptions = $true; break } }
-    if (-not $hasOptions) { $lines += '[options]' }
+    if (-not $hasOptions) {
+        # ★ 真机踩坑：原 toml 末尾可能没有换行，直接 += '[options]' 会贴到上一行
+        #   （unlock_pin = ''[options] → 被 TOML 当成值的一部分，直连配置失效）。
+        if ($lines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($lines[-1])) { $lines += '' }
+        $lines += '[options]'
+    }
     $changed = $false
     foreach ($k in $wanted.Keys) {
         $v = $wanted[$k]
@@ -240,12 +322,10 @@ function Set-RustDeskDirectAccess {
     } else {
         Log ("直连配置已存在: $toml")
     }
-    # 放行防火墙入站（0a 步已关防火墙，这里 best-effort）
     try {
         New-NetFirewallRule -DisplayName 'RustDesk Direct' -Direction Inbound -Protocol TCP `
             -LocalPort $DirectPort -Action Allow -ErrorAction SilentlyContinue | Out-Null
     } catch { }
-    Restart-RustDeskService | Out-Null
     return $true
 }
 
@@ -260,32 +340,36 @@ $deviceId = ''
 $passwordSet = $false
 $directOk = $false
 $version = ''
+$cliNote = ''
 
 if ($exe) {
     try { $version = (& $exe --version 2>$null | Out-String).Trim() } catch { }
-    # 设固定密码（CLI 写到服务账户配置，无需手改 toml）
+    $svcOk = Ensure-RustDeskService
+    Log ("service running=" + $svcOk + " version=" + $version)
+
     if (-not $NoSetCode -and -not $DryRun) {
-        try {
-            & $exe --password $CustomCode 2>&1 | Out-Null
-            $passwordSet = $true
-            Say "固定密码已设置：$CustomCode"
-        } catch { Warn ("设固定密码失败: " + $_.Exception.Message) }
-    } else { $passwordSet = $true }  # -NoSetCode 表示已有/跳过，不算失败
-    # 取设备 ID（服务刚起可能要等几秒）
-    foreach ($i in 1..6) {
-        try {
-            $raw = (& $exe --get-id 2>$null | Out-String).Trim()
-            if ($raw -match '([A-Za-z0-9]{6,20})') { $deviceId = $Matches[1]; break }
-        } catch { }
-        Start-Sleep -Seconds 5
+        # 固定密码：SYSTEM 执行才写服务级配置
+        $pwOut = Invoke-RustDeskCliAsSystem -Exe $exe -CliArgs @('--password', $CustomCode) -TimeoutSec 60
+        $passwordSet = ($pwOut -match 'Done|EXIT=0')
+        $cliNote = "password out=" + ($pwOut -replace "`r?`n", ' | ')
+        Say ("固定密码设置结果：" + $(if ($passwordSet) { 'OK' } else { 'FAIL' }) + "（$($pwOut -replace "`r?`n",' ')）")
+        Log $cliNote
+    } else { $passwordSet = $true }
+
+    # 设备 ID：优先 SYSTEM CLI，其次读服务级配置里的 enc_id 解码结果
+    for ($i = 1; $i -le 3; $i++) {
+        $idOut = Invoke-RustDeskCliAsSystem -Exe $exe -CliArgs @('--get-id') -TimeoutSec 45
+        Log ("get-id out=" + ($idOut -replace "`r?`n", ' | '))
+        if ($idOut -match '([A-Za-z0-9]{6,20})') { $deviceId = $Matches[1]; break }
+        Start-Sleep -Seconds 2
     }
-    # 开直连配置（教程核心）
+
     $directOk = Set-RustDeskDirectAccess
+    Restart-RustDeskService | Out-Null
 } else {
     Warn ("RustDesk 不可用: " + $install.note)
 }
 
-# 状态判定：有 exe + ID + 密码 + 直连配置 = OK
 $state = if ($exe -and $deviceId -and $passwordSet -and $directOk) { 'OK' }
          elseif ($exe -and ($deviceId -or $passwordSet)) { 'PARTIAL' }
          else { 'FAIL' }
@@ -299,7 +383,7 @@ Write-Host "  机器       : $machineLabel" -ForegroundColor Cyan
 if ($mi.ip)  { Write-Host "  Tailscale  : $($mi.ip)  ← 主控端填这个 IP 直连" -ForegroundColor Yellow }
 Write-Host "  设备 ID    : $(if ($deviceId) { $deviceId } else { '(未取到)' })" -ForegroundColor Yellow
 Write-Host "  固定密码   : $CustomCode" -ForegroundColor Yellow
-Write-Host "  直连端口   : $DirectPort（TCP，已在桌面端开 direct-server=Y）" -ForegroundColor DarkGray
+Write-Host "  直连端口   : $DirectPort（TCP，已在服务端开 direct-server=Y）" -ForegroundColor DarkGray
 Write-Host "  >> 怎么用：主控端装 RustDesk → 输 $($mi.ip) → 输密码 $CustomCode" -ForegroundColor Magenta
 Write-Host "  >> 直连判断：tailscale ping 看到 100.x 地址=直连；看到 DERP=中继（慢）" -ForegroundColor DarkGray
 Write-Host "  版本       : $version" -ForegroundColor DarkGray
@@ -308,14 +392,14 @@ Write-Host "  状态       : $state" -ForegroundColor $(if ($state -eq 'OK') { '
 Write-Host "==========================================" -ForegroundColor Green
 Write-Host ""
 
-Log ("state=$state account=$rdpUser machine=$machineLabel deviceId=$deviceId direct=$directOk version=$version install=$($install.note)")
+Log ("state=$state account=$rdpUser machine=$machineLabel deviceId=$deviceId passwordSet=$passwordSet direct=$directOk version=$version install=$($install.note)")
 Write-Status ([ordered]@{
     state = $state; account = $rdpUser
     machine = $machineLabel; machineName = $mi.name; machineIp = $mi.ip; machineSource = $mi.source
-    deviceId = $deviceId; password = $CustomCode
-    directServer = $directOk; directPort = $DirectPort; tailscaleIp = $mi.ip
+    deviceId = $deviceId; password = $CustomCode; passwordSet = [bool]$passwordSet
+    directServer = [bool]$directOk; directPort = $DirectPort; tailscaleIp = $mi.ip
     version = $version; installOk = [bool]$install.ok; installNote = $install.note
-    installPath = $exe; updatedUtc = (Get-Date).ToUniversalTime().ToString('o')
+    installPath = $exe; cliNote = $cliNote; updatedUtc = (Get-Date).ToUniversalTime().ToString('o')
 })
 Set-GhEnv "RUSTDESK_REMOTE=$state"
 Set-GhEnv "RUSTDESK_ACCOUNT=$rdpUser"

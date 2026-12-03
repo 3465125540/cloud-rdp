@@ -348,7 +348,7 @@ jobs:
       # 复用 0e 步同一套 MAIL_*（未配置则自动跳过发信，连接信息仍在日志明文打印）。
       - name: 0c1. 安装 RustDesk（备用远程通道）+ 打印/邮件连接信息
         continue-on-error: true
-        timeout-minutes: 8            # 保险：正常 1~2 分钟（下载 + 静默安装 + 设密码 + 取 ID）
+        timeout-minutes: 20           # 下载~100MB + 静默安装 + SYSTEM CLI 设密码/取 ID，实测约 9 分钟
         shell: pwsh
         env:
           MAIL_SMTP_HOST: ${{ secrets.MAIL_SMTP_HOST }}

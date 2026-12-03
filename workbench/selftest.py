@@ -3123,7 +3123,10 @@ def main():
           "--silent-install" in _rd and "--install-service" in _rd)
     check("T571 ★ 固定密码 a1234567 可由 CLOUDRDP_RUSTDESK_CODE 覆盖，CLI --password / --get-id",
           "'a1234567'" in _rd and "CLOUDRDP_RUSTDESK_CODE" in _rd
-          and "--password $CustomCode" in _rd and "--get-id" in _rd)
+          and "@('--password', $CustomCode)" in _rd and "--get-id" in _rd)
+    check("T578 ★ CLI 必须走 SYSTEM 计划任务（runneradmin 上下文写不到 LocalService 服务配置）",
+          "function Invoke-RustDeskCliAsSystem" in _rd and "/ru SYSTEM" in _rd
+          and "schtasks /create" in _rd and "--password" in _rd)
     check("T572 ★ 直连配置（教程核心）：direct-server='Y' + direct-access-port=21118 + 服务级 RustDesk2.toml + 重启服务",
           "direct-server" in _rd and "= 'Y'" in _rd and "direct-access-port" in _rd
           and "RustDesk2.toml" in _rd and "ServiceProfiles\\LocalService" in _rd
