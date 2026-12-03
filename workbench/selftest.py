@@ -1028,7 +1028,7 @@ def main():
 
     # ---------------- 工作台透出「数据/快照恢复状态」 ----------------
     print("[工作台恢复状态]")
-    check("T168 server.py 版本 1.6.18", server.VERSION == "1.6.18", server.VERSION)
+    check("T168 server.py 版本 1.6.19", server.VERSION == "1.6.19", server.VERSION)
     check("T169 存在 read_restore_status()", callable(getattr(server, "read_restore_status", None)))
     check("T170 restore_kind 口径与脚本侧一致",
           (server.restore_kind("OK") == "ok" and server.restore_kind("PARTIAL") == "ok"
@@ -2387,14 +2387,14 @@ def main():
     mt_path = os.path.join(repo_dir, ".github", "workflows", "mail-test.yml")
     mt_txt = open(mt_path, encoding="utf-8").read() if os.path.exists(mt_path) else ""
     print("[UU远程 备用远程通道 0c1]")
-    check("T434 ★ 工作流在 0c 之后、0c2 之前插入了 0c1 步（安装 UU远程 + 打印/邮件连接信息）",
-          "0c1. 安装 UU远程" in wf_txt
+    check("T434 ★ 工作流在 0c 之后、0c2 之前插入了 0c1 步（安装 RustDesk + 打印/邮件连接信息）",
+          "0c1. 安装 RustDesk" in wf_txt
           and wf_txt.index("0c. 安装并连接 Tailscale")
-              < wf_txt.index("0c1. 安装 UU远程")
+              < wf_txt.index("0c1. 安装 RustDesk")
               < wf_txt.index("0c2. 解析账号池角色"))
-    check("T435 ★ 0c1 调 install-uu-remote.ps1，且 continue-on-error（装不上不阻断开机）",
-          "install-uu-remote.ps1" in wf_txt
-          and "0c1. 安装 UU远程" in wf_txt)
+    check("T435 ★ 0c1 调 install-rustdesk.ps1，且 continue-on-error（装不上不阻断开机）",
+          "install-rustdesk.ps1" in wf_txt
+          and "0c1. 安装 RustDesk" in wf_txt)
     check("T436 安装分层：已装 → winget(NetEase.UURemote) → 官方安装包 /S（全 fail-soft）",
           "NetEase.UURemote" in uu_txt and "Install-UUViaWinget" in uu_txt
           and "Install-UUViaDownload" in uu_txt and "'/S'" in uu_txt)
@@ -2434,8 +2434,8 @@ def main():
     check("T445 ★ 桌面连接信息文件多目录回落（非管理员时 Public 桌面会被拒写 → 用户桌面 → 状态目录）",
           "uu-remote-info.txt" in uu_txt and "$env:USERPROFILE" in uu_txt
           and "连接信息已写到" in uu_txt)
-    check("T446 工作流把仓库变量 CLOUDRDP_UU_CODE 透传给 0c1（不设则用脚本默认码）",
-          "CLOUDRDP_UU_CODE: ${{ vars.CLOUDRDP_UU_CODE }}" in wf_txt)
+    check("T446 工作流把仓库变量 CLOUDRDP_RUSTDESK_CODE 透传给 0c1（不设则用脚本默认码 a1234567）",
+          "CLOUDRDP_RUSTDESK_CODE: ${{ vars.CLOUDRDP_RUSTDESK_CODE }}" in wf_txt)
     check("T447 仍然 fail-soft：找不到 CLI / 设码失败都不阻断开机（脚本永远 exit 0）",
           "未找到 uuyc-cli.exe / uuycmgr.exe" in uu_txt
           and uu_txt.rstrip().endswith("exit 0"))
@@ -2511,9 +2511,10 @@ def main():
           and "Build-MailPayload 'base64'" in mail_txt and "X-Mailer: CloudRDP" not in mail_txt)
     # ★ 真机 2026-10-07：0c1 那封（250 通过）没到，0e 那封（550 拒后重试）到了 ⇒
     #   139 对**近乎同时的近似重复邮件只投一封**。修法：UU 段并进 0e 那一封，0c1 默认不发。
-    check("T523 ★ UU 段并进 0e 那封「连接信息」邮件（读 _state\\uu-remote.json）",
+    check("T523 ★ UU 段 + RustDesk 段并进 0e 那封「连接信息」邮件",
           "备用通道（UU远程" in cmsg_txt and "uu-remote.json" in cmsg_txt
-          and "+ $uuLines +" in cmsg_txt)
+          and "备用通道（RustDesk" in cmsg_txt and "rustdesk.json" in cmsg_txt
+          and "+ $uuLines + $rdLines +" in cmsg_txt)
     check("T524 ★ 0c1 默认不再单独发信（要发得加 -Mail；mail-test 单测显式加）",
           "[switch]$Mail" in uu_txt and "-not $Mail" in uu_txt and "Mail = $true" in mt_txt)
     check("T462 mail-test 支持「重发连接信息」：conn_ip/conn_user/conn_pass → send-connection-mail.ps1",
@@ -2522,7 +2523,7 @@ def main():
     #   真机实测报「A positional parameter cannot be found that accepts argument 'a'」。
     #   必须用哈希表 splat（@h / $h = @{...}）。旧 0c1 步也踩了这个坑（静默错绑 InstallDir/DataDir）。
     check("T463 ★ mail-test 用**哈希表** splat 传命名参数（数组 splat 是位置绑定，会静默错绑）",
-          "send-connection-mail.ps1 @h" in mt_txt and "install-uu-remote.ps1 @h" in mt_txt
+          "send-connection-mail.ps1 @h" in mt_txt and "install-rustdesk.ps1 @h" in mt_txt
           and "$h = @{" in mt_txt and "= @('-" not in mt_txt)
 
     # ---------------- 真机 run #84：139 反垃圾**按内容评分**直接拒（`550 … score is 20.156`）-----
@@ -2972,7 +2973,7 @@ def main():
 
     # ---------------- 工作流顺序优化（2026-10-14）----------------
     # ① 0b2 挪到 0c1 之后（先装 UU远程，再装交接任务/快捷方式）
-    _i0c1 = wf_txt.index("- name: 0c1. 安装 UU远程")
+    _i0c1 = wf_txt.index("- name: 0c1. 安装 RustDesk")
     _i0b2 = wf_txt.index("- name: 0b2. 会话归属校正")
     _i0c2 = wf_txt.index("- name: 0c2. 解析账号池角色")
     check("T542 ★ 0b2 会话归属校正挪到 0c1 安装 UU远程 之后（先装 UU，再装交接任务/快捷方式）",
@@ -3097,7 +3098,7 @@ def main():
           and "剩余约 $dd 天" in _mail
           and "已过期约 $dd 天" in _mail
           and "$expText" in _mail
-          and "$uuLines + $authLines" in _mail
+          and "$uuLines + $rdLines + $authLines" in _mail
           and "账号密码全量登录" in _mail)
     check("T563 ★ windows-rdp 0e 步透传 139 四个 Secret（邮件在 AList 部署之前，须自带授权）",
           all(("%s: ${{ secrets.%s }}" % (k, k)) in _e0 for k in
@@ -3111,6 +3112,35 @@ def main():
           "$env:ALIST_AUTH_STATUS" in wf_txt
           and "139 授权" in wf_txt
           and "本次数据/快照未恢复，新数据也无法上传 139" in wf_txt)
+
+    # ---------------- RustDesk 替代收费 UU远程（2026-12-03）----------------
+    import os as _os
+    _rd_path = os.path.join(repo_dir, "scripts", "install-rustdesk.ps1")
+    check("T569 ★ 新建 install-rustdesk.ps1（替代收费的 UU远程）",
+          _os.path.exists(_rd_path))
+    _rd = open(_rd_path, encoding="utf-8-sig").read() if _os.path.exists(_rd_path) else ""
+    check("T570 ★ 静默安装为系统服务：--silent-install + --install-service",
+          "--silent-install" in _rd and "--install-service" in _rd)
+    check("T571 ★ 固定密码 a1234567 可由 CLOUDRDP_RUSTDESK_CODE 覆盖，CLI --password / --get-id",
+          "'a1234567'" in _rd and "CLOUDRDP_RUSTDESK_CODE" in _rd
+          and "--password $CustomCode" in _rd and "--get-id" in _rd)
+    check("T572 ★ 直连配置（教程核心）：direct-server='Y' + direct-access-port=21118 + 服务级 RustDesk2.toml + 重启服务",
+          "direct-server" in _rd and "= 'Y'" in _rd and "direct-access-port" in _rd
+          and "RustDesk2.toml" in _rd and "ServiceProfiles\\LocalService" in _rd
+          and "Restart-RustDeskService" in _rd)
+    check("T573 ★ 状态 JSON + GITHUB_ENV：rustdesk.json / RUSTDESK_ID / RUSTDESK_PASSWORD / RUSTDESK_DIRECT",
+          "rustdesk.json" in _rd and "RUSTDESK_REMOTE=" in _rd and "RUSTDESK_ID=" in _rd
+          and "RUSTDESK_PASSWORD=" in _rd and "RUSTDESK_DIRECT=" in _rd)
+    check("T574 ★ 机器标识用 Tailscale（不用随机 runnervmXXXX）+ 桌面连接信息文件",
+          "status --json" in _rd and "TailscaleIPs" in _rd
+          and "_CloudRDP_RustDesk连接信息.txt" in _rd)
+    check("T575 ★ fail-soft：脚本永远 exit 0 + 默认不发信（0e 合并）",
+          _rd.rstrip().endswith("exit 0") and "-not $Mail" in _rd)
+    check("T576 ★ UU远程 延后到数据恢复阶段（reinstall-apps.ps1 调 install-uu-remote.ps1 -NoMail）",
+          "$uuInstaller -NoMail" in open(
+              os.path.join(repo_dir, "scripts", "reinstall-apps.ps1"), encoding="utf-8-sig").read())
+    check("T577 ★ 0c1 通过 CLOUDRDP_RUSTDESK_CODE 透传固定密码变量",
+          "CLOUDRDP_RUSTDESK_CODE: ${{ vars.CLOUDRDP_RUSTDESK_CODE }}" in wf_txt)
 
     # ---------------- 收尾 ----------------
     httpd.shutdown()

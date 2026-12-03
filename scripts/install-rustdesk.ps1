@@ -1,0 +1,395 @@
+﻿<#
+.SYNOPSIS
+  安装 RustDesk 并打印 / 邮件它的「连接信息」—— 替代收费的 UU远程，作为远程连接通道。
+
+.DESCRIPTION
+  为什么换它：UU远程（网易 GameViewer）2026 年起收费。RustDesk 开源免费，
+  且与 Tailscale 组合后，画面数据走 Tailscale 的 WireGuard 加密网络，优先直连，
+  不必经过 RustDesk 官方中继服务器（教程核心）。
+
+  直连原理（教程）：
+    Tailscale 负责组网（100.x.x.x 虚拟地址 + NAT 打洞 + DERP 兜底）；
+    RustDesk 只负责画面和控制，开「允许 IP 直接访问」（direct-server=Y）后，
+    主控端输入 100.x IP 即可直连，RustDesk 业务服务器不参与画面传输。
+    判断直连：`tailscale ping <目标>`，看到 100.x 地址=直连，看到 DERP=中继。
+
+  安装策略（分层，全部 fail-soft，绝不阻断开机）：
+    ① 已装？ C:\Program Files\RustDesk\rustdesk.exe → 跳过下载
+    ② GitHub Releases API 取最新 windows x86_64 资产 → 下载 rustdesk_setup.exe
+    ③ rustdesk.exe --silent-install（装系统服务）→ --install-service → 重启服务
+    ④ --password <固定码> 设永久密码；--get-id 取设备 ID
+    ⑤ 写服务级 RustDesk2.toml 的 [options]：direct-server=Y / direct-access-port=21118
+    ⑥ 重启服务让直连配置生效
+
+.NOTES
+  环境变量：
+    CLOUDRDP_DATA_DIR      数据目录（兜底用），默认 D:\a\cloud-rdp
+    CLOUDRDP_RUSTDESK_CODE 固定密码（默认 a1234567；需 8~16 位含字母和数字）
+    CLOUDRDP_RUSTDESK_MACHINE 机器标识覆盖（mail-test 单跑用）
+    RDP_USERNAME           被控账户（默认 a）
+    GITHUB_TOKEN           读 GitHub Releases API 用（认证限流 5000/h）
+    MAIL_*                 与 0e 步同一套 SMTP（默认不发信，0e 合并；-Mail 才单独发）
+  退出码：始终 0（安装/发信失败都不阻断开机）。
+  状态写 <sysdir>\_state\rustdesk.json，并透出 RUSTDESK_REMOTE=OK|PARTIAL|FAIL 到 GITHUB_ENV。
+  开关：CLOUDRDP_RUSTDESK_INSTALL=0 → 只读现有信息、不装；-SkipInstall / -NoSetCode / -NoMail / -Mail / -DryRun。
+  日志：默认 <sysdir>\_state\rustdesk.log（用 -LogPath 覆盖）。
+#>
+[CmdletBinding()]
+param(
+    [string]$InstallDir = 'C:\Program Files\RustDesk',
+    [string]$DataDir    = $(if ($env:CLOUDRDP_DATA_DIR) { [string]$env:CLOUDRDP_DATA_DIR } else { 'D:\a\cloud-rdp' }),
+    [string]$LogPath    = '',
+    [string]$MailTo     = '',
+    # 固定密码：8~16 位、字母+数字都要有（RustDesk 要求；a1234567 符合）
+    [string]$CustomCode = $(if ($env:CLOUDRDP_RUSTDESK_CODE) { [string]$env:CLOUDRDP_RUSTDESK_CODE } else { 'a1234567' }),
+    [switch]$SkipInstall,
+    [switch]$NoSetCode,
+    [switch]$NoMail,
+    [switch]$Mail,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = 'Continue'
+
+# ---------------------------------------------------------------- 路径 / 日志
+$sysDir = if ($env:CLOUDRDP_SYS_DIR) { [string]$env:CLOUDRDP_SYS_DIR }
+          elseif (Test-Path 'D:\') { 'D:\cloudrdp-sys' } else { 'C:\cloudrdp-sys' }
+$stateDir = Join-Path $sysDir '_state'
+New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+if ([string]::IsNullOrWhiteSpace($LogPath)) { $LogPath = Join-Path $stateDir 'rustdesk.log' }
+$StatusFile = Join-Path $stateDir 'rustdesk.json'
+$DirectPort = '21118'
+
+function Say([string]$m)  { Write-Host "[0c1] $m" }
+function Warn([string]$m) { Write-Host "[0c1] $m" -ForegroundColor Yellow }
+function Log([string]$m) {
+    try { ("{0} {1}" -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $m) |
+            Out-File -LiteralPath $LogPath -Append -Encoding utf8 } catch { }
+}
+function Set-GhEnv([string]$kv) {
+    if ($env:GITHUB_ENV) { try { $kv | Out-File $env:GITHUB_ENV -Append -Encoding ascii } catch { } }
+}
+
+$rdpUser = if ($env:RDP_USERNAME) { [string]$env:RDP_USERNAME } else { 'a' }
+
+# ---------------------------------------------------------------- 机器标识（账户 a + Tailscale，不用随机 runnervmXXXX）
+function Find-Tailscale {
+    foreach ($p in @(
+        'C:\Program Files\Tailscale\tailscale.exe',
+        'C:\Program Files (x86)\Tailscale\tailscale.exe'
+    )) { if (Test-Path -LiteralPath $p) { return $p } }
+    $c = Get-Command tailscale -ErrorAction SilentlyContinue
+    if ($c) { return $c.Source }
+    return ''
+}
+function Get-RDMachineIdentity {
+    $id = [ordered]@{ name = ''; ip = ''; label = ''; source = '' }
+    try {
+        $ts = Find-Tailscale
+        if ($ts) {
+            $json = (& $ts status --json 2>$null | Out-String)
+            if ($json) {
+                $o = $json | ConvertFrom-Json
+                if ($o.Self) {
+                    $id.name = [string]$o.Self.HostName
+                    if (-not $id.name -and $o.Self.DNSName) { $id.name = ([string]$o.Self.DNSName).Split('.')[0] }
+                    $ips = @($o.Self.TailscaleIPs)
+                    $v4 = $ips | Where-Object { [string]$_ -match '^\d{1,3}(\.\d{1,3}){3}$' } | Select-Object -First 1
+                    if ($v4) { $id.ip = [string]$v4 } elseif ($ips.Count -gt 0) { $id.ip = [string]$ips[0] }
+                }
+            }
+        }
+    } catch { }
+    if (-not $id.ip -and $env:TS_IP) { $id.ip = ([string]$env:TS_IP).Trim() }
+    if ($id.name -and $id.ip) { $id.label = "$($id.name) ($($id.ip))"; $id.source = 'tailscale' }
+    elseif ($id.ip)           { $id.label = "($($id.ip))";               $id.source = 'tailscale-ip' }
+    else                      { $id.label = '(本机 · 未接入 Tailscale)';  $id.source = 'none' }
+    return $id
+}
+
+# ---------------------------------------------------------------- 安装
+function Find-RustDeskExe {
+    $cands = @(
+        (Join-Path $InstallDir 'rustdesk.exe'),
+        "$env:LOCALAPPDATA\Programs\RustDesk\rustdesk.exe",
+        "$env:ProgramFiles\RustDesk\rustdesk.exe",
+        "${env:ProgramFiles(x86)}\RustDesk\rustdesk.exe"
+    )
+    foreach ($p in $cands) { if ($p -and (Test-Path -LiteralPath $p)) { return $p } }
+    return ''
+}
+
+function Get-RustDeskLatestUrl {
+    # GitHub Releases API 取最新 windows x86_64 资产的 browser_download_url
+    $headers = @{ 'User-Agent' = 'cloud-rdp-rustdesk' }
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+        $headers['Authorization'] = 'Bearer ' + $env:GITHUB_TOKEN
+    }
+    try {
+        $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest' `
+                                 -Headers $headers -TimeoutSec 30 -ErrorAction Stop
+        $asset = $rel.assets | Where-Object {
+            $_.name -match 'x86_64' -and $_.name -match '\.exe$' -and $_.name -notmatch 'nightly'
+        } | Select-Object -First 1
+        if ($asset) { return ,@($asset.browser_download_url, $asset.name) }
+    } catch { Log ("releases API 失败: " + $_.Exception.Message) }
+    return ,@('', '')
+}
+
+function Install-RustDesk {
+    $exe = Find-RustDeskExe
+    if ($exe) { return [ordered]@{ ok = $true; exe = $exe; note = '已安装，跳过下载' } }
+    if ($SkipInstall) { return [ordered]@{ ok = $false; exe = ''; note = '未安装，且 -SkipInstall' } }
+    if ($env:CLOUDRDP_RUSTDESK_INSTALL -eq '0') {
+        return [ordered]@{ ok = $false; exe = ''; note = 'CLOUDRDP_RUSTDESK_INSTALL=0，跳过安装' }
+    }
+
+    $pair = Get-RustDeskLatestUrl
+    $url = [string]$pair[0]
+    $assetName = [string]$pair[1]
+    if (-not $url) { return [ordered]@{ ok = $false; exe = ''; note = '取不到 RustDesk 最新下载地址' } }
+
+    $tmp = Join-Path $env:TEMP 'rustdesk_setup.exe'
+    try {
+        Say "下载 RustDesk：$assetName"
+        Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop
+        if ((Get-Item -LiteralPath $tmp).Length -lt 5MB) {
+            return [ordered]@{ ok = $false; exe = ''; note = '下载文件小于 5MB，疑似失败' }
+        }
+        Say '静默安装 RustDesk（--silent-install）...'
+        $p = Start-Process -FilePath $tmp -ArgumentList '--silent-install' -Wait -PassThru
+        Start-Sleep -Seconds 5
+    } catch {
+        return [ordered]@{ ok = $false; exe = ''; note = ('下载/静默安装失败: ' + $_.Exception.Message) }
+    }
+
+    $exe = Find-RustDeskExe
+    if (-not $exe) { return [ordered]@{ ok = $false; exe = ''; note = '静默安装后找不到 rustdesk.exe（可能有界目录外）' } }
+    try { & $exe --install-service 2>&1 | Out-Null } catch { }
+    Start-Sleep -Seconds 3
+    return [ordered]@{ ok = $true; exe = $exe; note = ('已安装 ' + $assetName) }
+}
+
+function Restart-RustDeskService {
+    foreach ($n in @('RustDesk', 'rustdesk')) {
+        try {
+            $svc = Get-Service -Name $n -ErrorAction SilentlyContinue
+            if ($svc) {
+                Restart-Service -Name $n -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 3
+                return $true
+            }
+        } catch { }
+    }
+    return $false
+}
+
+# ---------------------------------------------------------------- 直连配置（教程核心：direct-server=Y）
+function Get-RustDeskConfigDir {
+    # 服务运行时配置在 LocalService 账户下；找不到再退回当前用户 APPDATA
+    $svc = 'C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config'
+    if (Test-Path -LiteralPath $svc) { return $svc }
+    if ($env:APPDATA) {
+        $u = Join-Path $env:APPDATA 'RustDesk\config'
+        if (Test-Path -LiteralPath $u) { return $u }
+    }
+    return $svc   # 都不存在时仍返回服务路径，后面 New-Item 会建
+}
+
+function Set-RustDeskDirectAccess {
+    $dir = Get-RustDeskConfigDir
+    $toml = Join-Path $dir 'RustDesk2.toml'
+    try { New-Item -ItemType Directory -Force -Path $dir | Out-Null } catch { }
+    $wanted = [ordered]@{
+        'direct-server'        = 'Y'
+        'direct-access-port'   = $DirectPort
+        'approve-mode'         = 'password'
+        'verification-method'  = 'use-permanent-password'
+    }
+    $lines = @()
+    if (Test-Path -LiteralPath $toml) {
+        $lines = @(Get-Content -LiteralPath $toml -Encoding UTF8 -ErrorAction SilentlyContinue)
+    }
+    $hasOptions = $false
+    foreach ($l in $lines) { if ([string]$l -match '^\s*\[options\]') { $hasOptions = $true; break } }
+    if (-not $hasOptions) { $lines += '[options]' }
+    $changed = $false
+    foreach ($k in $wanted.Keys) {
+        $v = $wanted[$k]
+        $pat = '^\s*' + [regex]::Escape($k) + '\s*='
+        $idx = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ([string]$lines[$i] -match $pat) { $idx = $i; break }
+        }
+        $newLine = "$k = '$v'"
+        if ($idx -ge 0) {
+            if ([string]$lines[$idx] -ne $newLine) { $lines[$idx] = $newLine; $changed = $true }
+        } else {
+            $lines += $newLine
+            $changed = $true
+        }
+    }
+    if ($changed -or -not (Test-Path -LiteralPath $toml)) {
+        try {
+            $lines | Out-File -LiteralPath $toml -Encoding UTF8 -Force
+            Log ("直连配置已写入: $toml (direct-server=Y port=$DirectPort)")
+        } catch {
+            Log ("直连配置写入失败: " + $_.Exception.Message)
+            return $false
+        }
+    } else {
+        Log ("直连配置已存在: $toml")
+    }
+    # 放行防火墙入站（0a 步已关防火墙，这里 best-effort）
+    try {
+        New-NetFirewallRule -DisplayName 'RustDesk Direct' -Direction Inbound -Protocol TCP `
+            -LocalPort $DirectPort -Action Allow -ErrorAction SilentlyContinue | Out-Null
+    } catch { }
+    Restart-RustDeskService | Out-Null
+    return $true
+}
+
+# ---------------------------------------------------------------- 主流程
+$mi = Get-RDMachineIdentity
+$machineOverride = if ($env:CLOUDRDP_RUSTDESK_MACHINE) { [string]$env:CLOUDRDP_RUSTDESK_MACHINE } else { '' }
+$machineLabel = if ($machineOverride) { $machineOverride } else { "$rdpUser ($($mi.label))" }
+
+$install = Install-RustDesk
+$exe = [string]$install.exe
+$deviceId = ''
+$passwordSet = $false
+$directOk = $false
+$version = ''
+
+if ($exe) {
+    try { $version = (& $exe --version 2>$null | Out-String).Trim() } catch { }
+    # 设固定密码（CLI 写到服务账户配置，无需手改 toml）
+    if (-not $NoSetCode -and -not $DryRun) {
+        try {
+            & $exe --password $CustomCode 2>&1 | Out-Null
+            $passwordSet = $true
+            Say "固定密码已设置：$CustomCode"
+        } catch { Warn ("设固定密码失败: " + $_.Exception.Message) }
+    } else { $passwordSet = $true }  # -NoSetCode 表示已有/跳过，不算失败
+    # 取设备 ID（服务刚起可能要等几秒）
+    foreach ($i in 1..6) {
+        try {
+            $raw = (& $exe --get-id 2>$null | Out-String).Trim()
+            if ($raw -match '([A-Za-z0-9]{6,20})') { $deviceId = $Matches[1]; break }
+        } catch { }
+        Start-Sleep -Seconds 5
+    }
+    # 开直连配置（教程核心）
+    $directOk = Set-RustDeskDirectAccess
+} else {
+    Warn ("RustDesk 不可用: " + $install.note)
+}
+
+# 状态判定：有 exe + ID + 密码 + 直连配置 = OK
+$state = if ($exe -and $deviceId -and $passwordSet -and $directOk) { 'OK' }
+         elseif ($exe -and ($deviceId -or $passwordSet)) { 'PARTIAL' }
+         else { 'FAIL' }
+
+# ---------------------------------------------------------------- 打印
+Write-Host ""
+Write-Host "==========================================" -ForegroundColor Green
+Write-Host "  RustDesk 远程控制连接信息" -ForegroundColor Cyan
+Write-Host "  账户       : $rdpUser（RustDesk 连的是控制台会话）" -ForegroundColor Cyan
+Write-Host "  机器       : $machineLabel" -ForegroundColor Cyan
+if ($mi.ip)  { Write-Host "  Tailscale  : $($mi.ip)  ← 主控端填这个 IP 直连" -ForegroundColor Yellow }
+Write-Host "  设备 ID    : $(if ($deviceId) { $deviceId } else { '(未取到)' })" -ForegroundColor Yellow
+Write-Host "  固定密码   : $CustomCode" -ForegroundColor Yellow
+Write-Host "  直连端口   : $DirectPort（TCP，已在桌面端开 direct-server=Y）" -ForegroundColor DarkGray
+Write-Host "  >> 怎么用：主控端装 RustDesk → 输 $($mi.ip) → 输密码 $CustomCode" -ForegroundColor Magenta
+Write-Host "  >> 直连判断：tailscale ping 看到 100.x 地址=直连；看到 DERP=中继（慢）" -ForegroundColor DarkGray
+Write-Host "  版本       : $version" -ForegroundColor DarkGray
+Write-Host "  安装       : $($install.note)"
+Write-Host "  状态       : $state" -ForegroundColor $(if ($state -eq 'OK') { 'Green' } elseif ($state -eq 'PARTIAL') { 'Yellow' } else { 'Red' })
+Write-Host "==========================================" -ForegroundColor Green
+Write-Host ""
+
+Log ("state=$state account=$rdpUser machine=$machineLabel deviceId=$deviceId direct=$directOk version=$version install=$($install.note)")
+Write-Status ([ordered]@{
+    state = $state; account = $rdpUser
+    machine = $machineLabel; machineName = $mi.name; machineIp = $mi.ip; machineSource = $mi.source
+    deviceId = $deviceId; password = $CustomCode
+    directServer = $directOk; directPort = $DirectPort; tailscaleIp = $mi.ip
+    version = $version; installOk = [bool]$install.ok; installNote = $install.note
+    installPath = $exe; updatedUtc = (Get-Date).ToUniversalTime().ToString('o')
+})
+Set-GhEnv "RUSTDESK_REMOTE=$state"
+Set-GhEnv "RUSTDESK_ACCOUNT=$rdpUser"
+if ($machineLabel) { Set-GhEnv "RUSTDESK_MACHINE=$machineLabel" }
+if ($mi.ip)        { Set-GhEnv "RUSTDESK_TS_IP=$($mi.ip)" }
+if ($deviceId)     { Set-GhEnv "RUSTDESK_ID=$deviceId" }
+Set-GhEnv "RUSTDESK_PASSWORD=$CustomCode"
+Set-GhEnv "RUSTDESK_DIRECT=$directOk"
+
+# ---------------------------------------------------------------- 桌面 / 状态目录文本
+try {
+    $infoLines = @(
+        "RustDesk 远程控制连接信息（替代收费的 UU远程）"
+        ""
+        "  账户      : $rdpUser"
+        "  机器      : $machineLabel"
+        "  Tailscale : $($mi.ip)  ← 主控端填这个 IP 直连"
+        "  设备 ID   : $deviceId"
+        "  固定密码  : $CustomCode"
+        "  直连端口  : TCP $DirectPort"
+        ""
+        "怎么连：主控端装 RustDesk → 输入 $($mi.ip) → 输密码 $CustomCode。"
+        "直连判断：tailscale ping 看到 100.x 地址=直连；看到 DERP=中继（会卡）。"
+        "原理：Tailscale 组网+打洞，RustDesk 只传画面/控制，数据不经厂商服务器。"
+        ""
+        "  ── 以下为排查信息，连接不需要 ──"
+        "  运行器名: $env:COMPUTERNAME（云机每次开机都变，别记它）"
+        "  版本     : $version"
+        "  状态     : $state"
+        "  安装     : $($install.note)"
+        ""
+        "（本文件由开机流程 0c1 步自动生成）"
+    )
+    $cands = New-Object System.Collections.Generic.List[string]
+    if ($env:PUBLIC)      { $cands.Add((Join-Path $env:PUBLIC      'Desktop\_CloudRDP_RustDesk连接信息.txt')) }
+    if ($env:USERPROFILE) { $cands.Add((Join-Path $env:USERPROFILE 'Desktop\_CloudRDP_RustDesk连接信息.txt')) }
+    $cands.Add((Join-Path $stateDir 'rustdesk-info.txt'))
+    $wrote = ''
+    foreach ($t in $cands) {
+        try {
+            $dir = Split-Path -Parent $t
+            if ($dir -and -not (Test-Path -LiteralPath $dir)) { continue }
+            $infoLines | Out-File -LiteralPath $t -Encoding UTF8
+            $wrote = $t; break
+        } catch { }
+    }
+    if ($wrote) { Say "连接信息已写到：$wrote" } else { Warn "连接信息文件写不进去（Public/用户桌面/状态目录都不行）" }
+} catch { Warn "写连接信息文件异常：$($_.Exception.Message)" }
+
+# ---------------------------------------------------------------- 发信（默认不发，0e 合并）
+if ($NoMail -or $DryRun -or -not $Mail) {
+    Say $(if ($Mail) { '已跳过发信（NoMail/DryRun）' } else { '未单独发信（RustDesk 段已并进 0e 的连接信息邮件）' })
+}
+else {
+    $bodyLines = @(
+        'CloudRDP 备用通道已就绪，现在就能连。'
+        ''
+        "  机器      : $machineLabel"
+        "  Tailscale : $($mi.ip)"
+        "  设备 ID   : $deviceId"
+        "  固定密码  : $CustomCode"
+        ''
+        "怎么连：装 RustDesk 客户端 → 填 $($mi.ip) → 输固定密码。"
+        ''
+        '-- 由 GitHub Actions 自动发送'
+    )
+    $body = ($bodyLines -join "`r`n")
+    $mailScript = Join-Path $PSScriptRoot 'send-mail.ps1'
+    if (Test-Path -LiteralPath $mailScript) {
+        Say "发送 RustDesk 连接信息到邮箱（日志：$LogPath）"
+        try {
+            & $mailScript -Subject "CloudRDP 备用通道信息" -BodyText $body -MailTo $MailTo -LogPath $LogPath
+        } catch { Warn "邮件发送异常：$($_.Exception.Message)" }
+    } else { Warn "找不到 send-mail.ps1，跳过发信" }
+}
+
+exit 0

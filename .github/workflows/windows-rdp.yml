@@ -337,18 +337,18 @@ jobs:
 
           # 「可连」时刻：供 0d 打印拿到 IP 的耗时、13 打印就绪总耗时
           (Get-Date).ToUniversalTime().ToString('o') | Out-File (Join-Path $env:CLOUDRDP_SYS_DIR '_state\rdp-ready-at.txt') -Encoding ascii
-      # ---------------------------------------------------------------- 备用远程通道：UU远程
-      # 为什么要这一步（Tailscale 之后的「备用方案」）：
-      #   Tailscale 是主通道，但它有单点 —— authkey 会过期、tailnet 会受限、MagicDNS 会抖。
-      #   UU远程（网易 GameViewer）走网易自研中继，机器只要能上网就能被连上，是主通道之外的兜底。
-      # 为什么必须放在这里「早装」：
-      #   第 10 步的「后台重装软件」要等 30~60 分钟才轮到它；等那时候，「备用通道」在用户最需要的
-      #   前半小时里根本不存在。所以这里先装 + 拉起 + 打印连接信息（设备码 / 验证码），并直接发到邮箱。
+      # ---------------------------------------------------------------- 备用远程通道：RustDesk（替代收费的 UU远程）
+      # 为什么要这一步（Tailscale 之后）：
+      #   Tailscale 负责异地组网（100.x 虚拟地址 + NAT 打洞 + DERP 兜底）；
+      #   RustDesk 只负责画面和控制，开「允许 IP 直接访问」后主控端用 100.x IP 直连，
+      #   画面走 Tailscale WireGuard，不经 RustDesk 官方中继服务器（教程核心）。
+      # 直连判断：tailscale ping <目标>，看到 100.x 地址=直连，看到 DERP=中继（会卡）。
+      # UU远程已收费 → 它的安装延后到第 10 步「和云盘数据一起恢复」，这里不再装。
       # 装不上 / 发信失败都不阻断开机：脚本永远 exit 0（continue-on-error 再兜一层）。
       # 复用 0e 步同一套 MAIL_*（未配置则自动跳过发信，连接信息仍在日志明文打印）。
-      - name: 0c1. 安装 UU远程（备用远程通道）+ 打印/邮件连接信息
+      - name: 0c1. 安装 RustDesk（备用远程通道）+ 打印/邮件连接信息
         continue-on-error: true
-        timeout-minutes: 8            # 保险：正常 1~2 分钟（装 + 拉起 + 读身份）；这里只防卡死
+        timeout-minutes: 8            # 保险：正常 1~2 分钟（下载 + 静默安装 + 设密码 + 取 ID）
         shell: pwsh
         env:
           MAIL_SMTP_HOST: ${{ secrets.MAIL_SMTP_HOST }}
@@ -360,13 +360,13 @@ jobs:
           MAIL_FROM_NAME: ${{ secrets.MAIL_FROM_NAME }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           MAIL_CC: ${{ secrets.MAIL_CC }}
-          # 自定义验证码（8~16 位、字母+数字都要有）。仓库变量没设就用脚本默认 a1234567。
-          CLOUDRDP_UU_CODE: ${{ vars.CLOUDRDP_UU_CODE }}
+          # RustDesk 固定密码（8~16 位、字母+数字都要有）。仓库变量没设就用脚本默认 a1234567。
+          CLOUDRDP_RUSTDESK_CODE: ${{ vars.CLOUDRDP_RUSTDESK_CODE }}
         run: |
-          # 开关：仓库里设 CLOUDRDP_UU_INSTALL=0 可只读现有信息、不装（排查用）。
-          # 脚本会用官方 CLI（bin\uuyc-cli.exe）取「设备 ID」并设「仅使用自定义验证码」，
-          # 于是邮件里的「设备 ID + 验证码」是一对**能直接输入**的凭据（不再受 DPAPI 跨机限制）。
-          .\scripts\install-uu-remote.ps1 -LogPath "$env:CLOUDRDP_SYS_DIR\_state\uu-remote.log"
+          # 开关：仓库里设 CLOUDRDP_RUSTDESK_INSTALL=0 可只读现有信息、不装（排查用）。
+          # 脚本用官方 CLI：--silent-install 装服务、--password 设固定密码、--get-id 取设备 ID；
+          # 再写服务级 RustDesk2.toml 的 direct-server=Y + 端口 21118，实现 Tailscale 内直连。
+          .\scripts\install-rustdesk.ps1 -LogPath "$env:CLOUDRDP_SYS_DIR\_state\rustdesk.log"
       - name: 0b2. 会话归属校正（控制台交给 a）+ 装 SYSTEM 交接任务 + 桌面「切到 UU远程」快捷方式 + 无感自动交接
         shell: pwsh
         run: |

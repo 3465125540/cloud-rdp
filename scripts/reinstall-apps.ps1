@@ -338,6 +338,26 @@ if ($SkipUserData) {
     }
 }
 
+# ---------------------------------------------------------------- UU远程延后安装（2026-12-03：收费，改为与数据一起恢复）
+# 为什么在这里：UU远程已收费，0c1 不再早装（那里换成免费开源 RustDesk）。
+# 但 UU 仍是「能上网就能连」的兜底通道，所以延后到这一步——和云盘数据恢复一起装。
+# 数据已恢复到位后，UU 的设备身份（ProgramData\Netease\GameViewer）也在，装完即可用。
+# 全程 fail-soft：装不上不影响 RDP / RustDesk 主通道。
+try {
+    $uuInstaller = Join-Path $PSScriptRoot 'install-uu-remote.ps1'
+    if (Test-Path -LiteralPath $uuInstaller) {
+        Say 'UU远程：延后安装（与云盘数据恢复一起；失败不影响主通道）'
+        Log  'UU远程：延后安装开始'
+        & $uuInstaller -NoMail 2>&1 | ForEach-Object { Log ("  " + $_) }
+        Log  ("UU远程：延后安装结束，UU_REMOTE=" + [string]$env:UU_REMOTE)
+    } else {
+        Log 'UU远程：找不到 install-uu-remote.ps1，跳过延后安装'
+    }
+} catch {
+    Warn "UU远程 延后安装异常（可忽略）：$($_.Exception.Message)"
+    Log  "UU远程 延后安装异常：$($_.Exception.Message)"
+}
+
 # ---------------------------------------------------------------- 最终状态
 $state = $appsState
 if (-not $appsReady -and $udState -notin @('skipped', 'no-lib')) { $state = 'userdata-only' }

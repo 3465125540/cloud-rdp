@@ -1829,6 +1829,43 @@ POST 内容正确 / 返回后清标记并提示「已同步到池子」/ 失败�
 **验证**：两个 ps1 通过 PSParser 语法检查；selftest 新增 T559-T565，全量 659 PASS / 0 FAIL（同时把 T525 的 acc-7 断言改为「存在即必须 disabled」，适配工作台自动部署）。
 
 
+### 34. UU远程收费 → 换 RustDesk + Tailscale 直连（v1.6.19）
+
+**背景**：UU远程（网易 GameViewer）开始收费。RustDesk 开源免费，且与 Tailscale 组合后可让画面数据走 Tailscale 的 WireGuard 加密网络、优先直连，不必经过任何远程软件厂商的中继服务器。
+
+**架构（教程核心）**：
+
+```text
+主控端（手机/电脑）
+  └─ Tailscale（100.x 虚拟网 + NAT 打洞 + DERP 兜底）
+       └─ RustDesk（只传画面/控制，direct-server=Y + TCP 21118）
+            └─ 云机（账户 a 的控制台会话）
+```
+
+- **Tailscale 负责组网**：给设备分 100.x.x.x 地址，负责 NAT 穿透（打洞）；打不通才走 DERP 中继。
+- **RustDesk 负责画面/控制**：开「允许 IP 直接访问」后，主控端直接填 `100.x IP` 连接，画面走 Tailscale 加密通道，**不经 RustDesk 官方服务器**。
+- **直连判断**：`tailscale ping <目标>`，看到 `100.x` 地址 = 直连（延迟 30~40ms）；看到 `DERP` = 中继（500~900ms，会卡）。直连条件受 UDP/IPv6/NAT 影响；双端 IPv6 更容易直连。
+
+**开机流程落点**：
+
+| 步骤 | 变化 |
+|---|---|
+| 0c1 | 由 `install-uu-remote.ps1` 改为 `install-rustdesk.ps1`：GitHub Releases 取最新包 → `--silent-install` 装系统服务 → `--password a1234567` 设固定密码 → `--get-id` 取设备 ID → 写服务级 `RustDesk2.toml` 的 `direct-server='Y'` + 端口 `21118` → 重启服务生效 |
+| 0e 邮件 | 新增「备用通道（RustDesk）」段：机器 / Tailscale IP / 设备 ID / 固定密码 / 直连用法；UU 段保留（UU 延后安装后仍会写 `uu-remote.json`） |
+| 第 10 步 | `reinstall-apps.ps1` 数据恢复完成后，**延后安装 UU远程**（`-NoMail`），与云盘数据一起恢复；装不上不影响 RDP / RustDesk 主通道 |
+| 会话交接 | `session-lib.ps1` / `session-handover.ps1` / `CloudRDP-UUHandover` 全部保持不变（RustDesk 与 UU 同为「屏幕镜像」工具，交接逻辑通用） |
+
+**连接信息**（Actions 日志 + 0e 邮件 + 桌面 `_CloudRDP_RustDesk连接信息.txt` 三处）：
+- 账户：`a`；机器：Tailscale 主机名 + 100.x IP（不是随机 `runnervmXXXX`）
+- 固定密码：`a1234567`（仓库变量 `CLOUDRDP_RUSTDESK_CODE` 可覆盖；8~16 位含字母数字）
+- 状态文件：`_stateustdesk.json`（含 `state / deviceId / password / tailscaleIp / directServer`）
+
+**主控端怎么用**：① 装 RustDesk 客户端（官网 rustdesk.com）；② 连上同一个 Tailscale 网络；③ 填云机的 `100.x IP`；④ 输固定密码 `a1234567`。若提示「连接未加密」，是 RustDesk 只看到外层 Tailscale 传输、不了解内部已 WireGuard 加密，属正常现象。
+
+**固定密码 / 直连配置位置**：服务运行时配置在 `C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config\RustDesk2.toml`（找不到回退 `%APPDATA%\RustDesk\config\`）；脚本通过官方 CLI `--password` / `--get-id` 写凭据，再直接改 toml 的 `[options]` 开直连。改完必须重启 RustDesk 服务。
+
+**验证**：`workbench/selftest.py` T569–T577 钉死 RustDesk 安装/密码/直连/状态/邮件/UU 延后铁律；真机派发 run 后读 `_stateustdesk.json` 确认 `state=OK`、`directServer=Y`。
+
 ## 五、目录结构
 
 ```

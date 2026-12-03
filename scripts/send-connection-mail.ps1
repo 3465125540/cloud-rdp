@@ -75,6 +75,33 @@ try {
     }
 } catch { }
 
+# ── 备用通道（RustDesk）：并进**同一封**邮件 ──────────────────────────────────
+# RustDesk 替代收费的 UU远程；画面走 Tailscale 直连（100.x IP），不经厂商中继。
+# 只放连接必需项，不塞下载链接/排查块（139 反垃圾按内容评分）。
+$rdLines = @()
+try {
+    $rdDir = if ($env:CLOUDRDP_SYS_DIR) { [string]$env:CLOUDRDP_SYS_DIR }
+             elseif (Test-Path 'D:\') { 'D:\cloudrdp-sys' } else { 'C:\cloudrdp-sys' }
+    $rdJson = Join-Path (Join-Path $rdDir '_state') 'rustdesk.json'
+    if (Test-Path -LiteralPath $rdJson) {
+        $r = Get-Content -LiteralPath $rdJson -Raw -Encoding UTF8 | ConvertFrom-Json
+        $rdIp = if ($r.tailscaleIp) { [string]$r.tailscaleIp } elseif ($r.machineIp) { [string]$r.machineIp } else { '' }
+        if ($r.deviceId -or $rdIp) {
+            $rdLines = @(
+                ''
+                '备用通道（RustDesk，主通道连不上时用）：'
+                "  机器      : $($r.machine)"
+                "  Tailscale : $rdIp"
+                "  设备 ID   : $($r.deviceId)"
+                "  固定密码  : $($r.password)"
+                ''
+                "怎么用：装 RustDesk → 填 $rdIp → 输固定密码。先连上同一个 Tailscale 网络。"
+                '  直连判断：tailscale ping 看到 100.x 地址=直连；看到 DERP=中继（会卡）。'
+            )
+        }
+    }
+} catch { }
+
 # ── 139 云盘授权（剩余天数 / 全量登录状态）────────────────────────────────────
 # 为什么邮件里要算：0e 步在「部署 AList」之前执行，此时 setup-alist.ps1 还没跑、
 # GITHUB_ENV 里的 ALIST_AUTH_STATUS 尚不存在 —— 只能自己解码 Authorization。
@@ -174,7 +201,7 @@ $lines = @(
     '  * 看不到 IP 时，到 https://login.tailscale.com/admin/machines 找 github-rdp-server*'
     '  * 此刻后台仍在初始化（C盘瘦身 / 数据恢复 / 中文环境 / 软件重装），预计 30~60 分钟。'
     '    想用满血环境，等 Actions 日志出现【ENV READY】再登录更稳妥。'
-) + $uuLines + $authLines + @(
+) + $uuLines + $rdLines + $authLines + @(
     ''
     '-- 由 GitHub Actions 自动发送'
 )
