@@ -348,7 +348,7 @@ jobs:
       # 复用 0e 步同一套 MAIL_*（未配置则自动跳过发信，连接信息仍在日志明文打印）。
       - name: 0c1. 安装 RustDesk（备用远程通道）+ 打印/邮件连接信息
         continue-on-error: true
-        timeout-minutes: 20           # 下载~100MB + 静默安装 + SYSTEM CLI 设密码/取 ID，实测约 9 分钟
+        timeout-minutes: 25           # SYSTEM 跑脚本：下载安装约 9 分钟 + 等待上限 15 分钟
         shell: pwsh
         env:
           MAIL_SMTP_HOST: ${{ secrets.MAIL_SMTP_HOST }}
@@ -363,10 +363,28 @@ jobs:
           # RustDesk 固定密码（8~16 位、字母+数字都要有）。仓库变量没设就用脚本默认 a1234567。
           CLOUDRDP_RUSTDESK_CODE: ${{ vars.CLOUDRDP_RUSTDESK_CODE }}
         run: |
+          # ★ 必须以 SYSTEM 运行脚本：RustDesk 服务跑在 LocalService，密码/设备 ID 只能写进
+          #   服务级配置（C:\Windows\ServiceProfiles\LocalService\...\RustDesk2.toml）；
+          #   runneradmin 直接调 CLI 会读空的用户配置被跳过（日志：Empty source config, skipped）。
+          #   真机 2026-12-03 实测：脚本内部再嵌套建 SYSTEM 任务，在 GHA 的 job object 里起不来，
+          #   白等满 20 分钟超时；把 SYSTEM 提到 step 层 → 脚本内直调，7 秒完成。
           # 开关：仓库里设 CLOUDRDP_RUSTDESK_INSTALL=0 可只读现有信息、不装（排查用）。
-          # 脚本用官方 CLI：--silent-install 装服务、--password 设固定密码、--get-id 取设备 ID；
-          # 再写服务级 RustDesk2.toml 的 direct-server=Y + 端口 21118，实现 Tailscale 内直连。
-          .\scripts\install-rustdesk.ps1 -LogPath "$env:CLOUDRDP_SYS_DIR\_state\rustdesk.log"
+          $rdScript = Join-Path $env:GITHUB_WORKSPACE 'scripts\install-rustdesk.ps1'
+          $rdOut    = Join-Path $env:RUNNER_TEMP 'rd-0c1.out'
+          $rdWrap   = Join-Path $env:RUNNER_TEMP 'rd-0c1-wrap.ps1'
+          Remove-Item $rdOut, $rdWrap -Force -ErrorAction SilentlyContinue
+          @(
+            '$ErrorActionPreference = "Continue"'
+            ("& '" + $rdScript + "' -LogPath '" + $env:CLOUDRDP_SYS_DIR + '\_state\rustdesk.log" *> "' + $rdOut + '"')
+            ('"EXIT=$LASTEXITCODE" | Out-File -FilePath "' + $rdOut + '" -Append -Encoding utf8')
+          ) | Out-File -LiteralPath $rdWrap -Encoding UTF8
+          $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -File "' + $rdWrap + '"')
+          $pri = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+          Register-ScheduledTask -TaskName 'CloudRDP-RustDesk-0c1' -Action $act -Principal $pri -Force | Out-Null
+          Start-ScheduledTask -TaskName 'CloudRDP-RustDesk-0c1'
+          for ($i = 0; $i -lt 900; $i++) { Start-Sleep -Seconds 1; if (Test-Path $rdOut) { Start-Sleep -Seconds 3; break } }
+          Unregister-ScheduledTask -TaskName 'CloudRDP-RustDesk-0c1' -Confirm:$false -ErrorAction SilentlyContinue
+          if (Test-Path $rdOut) { Get-Content -LiteralPath $rdOut } else { Write-Host '[0c1] SYSTEM 任务未产出输出（已到等待上限）' }
       - name: 0b2. 会话归属校正（控制台交给 a）+ 装 SYSTEM 交接任务 + 桌面「切到 UU远程」快捷方式 + 无感自动交接
         shell: pwsh
         run: |

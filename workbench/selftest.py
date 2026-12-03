@@ -3127,6 +3127,10 @@ def main():
     check("T578 ★ CLI 必须走 SYSTEM 计划任务（runneradmin 上下文写不到 LocalService 服务配置）",
           "function Invoke-RustDeskCliAsSystem" in _rd and "Register-ScheduledTask" in _rd
           and "-UserId 'SYSTEM'" in _rd and "--password" in _rd)
+    check("T579 ★ 0c1 以 SYSTEM 跑脚本（RustDesk 密码/ID 只能写 LocalService 服务级配置）",
+          "CloudRDP-RustDesk-0c1" in wf_txt
+          and "New-ScheduledTaskPrincipal -UserId 'SYSTEM'" in wf_txt
+          and "Start-ScheduledTask" in wf_txt and "rd-0c1.out" in wf_txt)
     check("T572 ★ 直连配置（教程核心）：direct-server='Y' + direct-access-port=21118 + 服务级 RustDesk2.toml + 重启服务",
           "direct-server" in _rd and "= 'Y'" in _rd and "direct-access-port" in _rd
           and "RustDesk2.toml" in _rd and "ServiceProfiles\\LocalService" in _rd
