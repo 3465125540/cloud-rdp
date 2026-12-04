@@ -684,6 +684,24 @@ if ($exe) {
             $loginBackup = Backup-StarDeskLoginState -Dest $loginDir
             if ($loginBackup.ok) { Say "登录态已备份，下次开机自动还原（不用重新验证）" }
         }
+        # ★ 未登录时挂一个后台监听：你 RDP 上去手动登录一次，它一发现 cookie 就立刻保存。
+        #   为什么必须人工：2026-12-04 实测，无头会话没有输入队列
+        #   （SetCursorPos 恒回 (0,0)、GetWindowRect/ClientRect 都是 0x0），
+        #   鼠标/键盘/UIA/PostMessage 全部注入无效；登录 API 又走网关签名。
+        #   所以「登录」这一步只能人来做，本脚本只负责把成果留下来。
+        if (-not $loginState.signed) {
+            try {
+                $saver = Join-Path $PSScriptRoot 'save-stardesk-login.ps1'
+                if (Test-Path -LiteralPath $saver) {
+                    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+                                '-File', $saver, '-SysDir', $sysDir, '-Watch',
+                                '-TimeoutMinutes', '240', '-IntervalSeconds', '30', '-Quiet')
+                    Start-Process -FilePath 'powershell.exe' -ArgumentList $psArgs -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null
+                    Say '已启动登录态监听（RDP 登录后 30 秒内自动保存 cookie）'
+                    Log '已启动 save-stardesk-login.ps1 -Watch（240 分钟）'
+                }
+            } catch { Log ("启动登录态监听失败: " + $_.Exception.Message) }
+        }
     }
 } else {
     Warn ("StarDesk 不可用: " + $install.note)

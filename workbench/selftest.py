@@ -3186,6 +3186,21 @@ def main():
     check("T603 ★ 快照清单收录 C:\\ProgramData\\StarDesk（不收录 = 每次开机都是全新设备）",
           "ProgramData\\\\StarDesk" in _snap or "ProgramData\\StarDesk" in _snap)
 
+    # ★ 登录态人工保存脚本（2026-12-04 实测：后台无法代替人登录）
+    #   证据：无头会话 SetCursorPos 恒回 (0,0)、GetWindowRect/ClientRect 都是 0x0
+    #   → 没有输入队列，鼠标/键盘/UIA/PostMessage 全部注入无效。
+    #   所以「登录」只能人通过 RDP 做，脚本负责把 cookie 存下来。
+    _sl_path = _os.path.join(repo_dir, "scripts", "save-stardesk-login.ps1")
+    check("T604 ★ 新增 save-stardesk-login.ps1（人工登录后自动捕获 cookie）",
+          _os.path.exists(_sl_path))
+    _sl = open(_sl_path, encoding="utf-8-sig").read() if _os.path.exists(_sl_path) else ""
+    check("T605 ★ 保存脚本：-Watch 轮询 + 空库阈值（<20KB 视为未登录）+ robocopy /E 合并",
+          "-Watch" in _sl and "IntervalSeconds" in _sl
+          and "20480" in _sl and "/E /R:1 /W:1" in _sl)
+    check("T606 ★ 0c1 在未登录时自动挂后台监听（RDP 登录后 30 秒内落盘）",
+          "save-stardesk-login.ps1" in _sd and "-Watch" in _sd
+          and "已启动登录态监听" in _sd)
+
     # ★ BOM 铁律（2026-12-04 真机事故）：0c1 是用 **powershell.exe（5.1）** 跑脚本的。
     #   Windows PowerShell 5.1 读**无 BOM 的 UTF-8** .ps1 会按系统 ANSI（中文机=GBK）解码，
     #   中文注释变 `閫氳繃` 这类乱码 → 引号/括号被吞 → 语法错误 → 脚本静默退出。
