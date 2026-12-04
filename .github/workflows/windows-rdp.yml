@@ -339,15 +339,17 @@ jobs:
           (Get-Date).ToUniversalTime().ToString('o') | Out-File (Join-Path $env:CLOUDRDP_SYS_DIR '_state\rdp-ready-at.txt') -Encoding ascii
       # ---------------------------------------------------------------- 备用远程通道：StarDesk（替代收费的 UU远程）
       # 为什么是这一步（Tailscale 之后）：StarDesk 的 Remote Assist 与 UU远程 同款 ——
-      #   主机开「远程支持 → 开始会话」，把「设备 ID + 验证码」给主控端输入即可连，
-      #   不需要两边登录同一账号，也不依赖 Tailscale 直连（走 StarDesk 官方通道即可）。
-      # ★ 与上一代远程方案的关键差异（改这段前必读）：
-      #   1) StarDesk 没有公开 CLI，取不到 --get-id / --password 这种入口；
-      #   2) 没有「固定密码」，验证码是**会话级/一次性**的，重启 StarDesk 就重生成；
-      #   3) 所以脚本用三级降级取码：配置探测 → 剪贴板「复制」按钮 → UIA 控件树；
-      #      全失败也只是 PARTIAL（邮件里写明「到机器上打开 StarDesk 查看」），不阻断开机。
+      #   主机把「设备 ID」给主控端，对方输入即可发起远程支持。
+      # ★ 实测事实（2026-12-04 云机 100.105.225.32，改这段前必读）：
+      #   1) StarDesk 就是网易 GameViewer 换皮（日志：GameViewerApplication / channel: webcoop），
+      #      设备身份落在 C:\ProgramData\StarDesk\user_info.ini 的 [General] deviceId=<16位字母数字>。
+      #   2) winget 里的 1.0.5 会被**强制升级**到 1.4.2（1.4.2 才有 stardeskmgr.exe CLI），
+      #      所以脚本直接用官方 1.4.2 直链装，省一次升级往返。
+      #   3) 主程序必须在**交互会话**里跑才会生成 user_info.ini；SYSTEM / session 0 下
+      #      StarDesk.exe 起了立刻退。脚本用安装目录自带的 PsExec -i <console session> 拉起。
+      #   4) 没有固定密码：验证码是会话级的，邮件只发设备 ID + 「到机器上看验证码」。
       # UU远程已收费 → 它的安装延后到第 10 步「和云盘数据一起恢复」，这里不再装。
-      # 装不上 / 发信失败都不阻断开机：脚本永远 exit 0（continue-on-error 再兜一层）。
+      # 装不上 / 取不到 ID / 发信失败都不阻断开机：脚本永远 exit 0（continue-on-error 再兜一层）。
       # 复用 0e 步同一套 MAIL_*（未配置则自动跳过发信，连接信息仍在日志明文打印）。
       - name: 0c1. 安装 StarDesk（备用远程通道）+ 打印/邮件连接信息
         continue-on-error: true
@@ -363,12 +365,12 @@ jobs:
           MAIL_FROM_NAME: ${{ secrets.MAIL_FROM_NAME }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           MAIL_CC: ${{ secrets.MAIL_CC }}
-          # 官方安装包直链（可选）：winget 装不上时兜底；未文档化，留空则只走 winget。
+          # 官方安装包直链（可选）：默认用脚本内置的 1.4.2 直链；仓库变量可覆盖。
           CLOUDRDP_STARDESK_URL: ${{ vars.CLOUDRDP_STARDESK_URL }}
         run: |
-          # ★ 为什么用 SYSTEM 跑：StarDesk 默认 per-machine 安装到 %LOCALAPPDATA%\Programs，
-          #   runneradmin 的 LOCALAPPDATA 与被控账户 a 的不是一份；SYSTEM 装到 Program Files /
-          #   公共位置后，a 会话里也能拉起同一份程序，UIA 探测才拿得到窗口。
+          # ★ 为什么用 SYSTEM 跑：per-machine 装到 C:\Program Files\StarDesk，
+          #   服务（StarDeskService）也以 SYSTEM 身份注册；脚本内部再用安装目录自带的
+          #   PsExec -i <console session> 把**主程序**拉进交互会话（设备身份只在那里生成）。
           #   真机 2026-12-03 教训：脚本内部再嵌套建 SYSTEM 任务，在 GHA 的
           #   job object 里起不来，白等满 20 分钟超时；把 SYSTEM 提到 step 层 → 脚本内直调才稳。
           # ★★ 必须显式透传环境变量：SYSTEM 计划任务**不继承** step 的 env，
@@ -401,7 +403,7 @@ jobs:
           Register-ScheduledTask -TaskName 'CloudRDP-StarDesk-0c1' -Action $act -Principal $pri -Force | Out-Null
           Start-ScheduledTask -TaskName 'CloudRDP-StarDesk-0c1'
           # ★ 等待条件是包装脚本末尾的 EXIT= 完成标记（*> 重定向在任务一启动就建空文件，
-          #   只判 Test-Path 会 6 秒误判完成 → 0e 发邮件时 stardesk.json 还没落盘，邮件缺 ID/验证码。
+          #   只判 Test-Path 会 6 秒误判完成 → 0e 发邮件时 stardesk.json 还没落盘，邮件缺设备 ID）。
           #   上限 1380s 与 timeout-minutes(25) 对齐，避免 step 先超时把任务 Unregister 掉。
           $sdDone = $false
           for ($i = 0; $i -lt 1380; $i++) { Start-Sleep -Seconds 1; if ((Test-Path $sdOut) -and (Select-String -LiteralPath $sdOut -Pattern "^EXIT=" -Quiet)) { $sdDone = $true; break } }
@@ -412,9 +414,14 @@ jobs:
           $sdJson = Join-Path $env:CLOUDRDP_SYS_DIR '_state\stardesk.json'
           if (-not (Test-Path $sdJson)) {
             Write-Host '[0c1] ⚠️ 未产出 stardesk.json —— 0e 邮件的 StarDesk 段会是空的。' -ForegroundColor Yellow
-            Write-Host '[0c1]    排查顺序：1) scripts\install-stardesk.ps1 是否带 UTF-8 BOM（缺 BOM 时 powershell 5.1 会按 GBK 解中文→语法错误→静默退出）；2) 上面 rd-0c1 输出的 EXIT 是否为 99。' -ForegroundColor Yellow
+            Write-Host '[0c1]    排查顺序：1) scripts\install-stardesk.ps1 是否带 UTF-8 BOM（缺 BOM 时 powershell 5.1 会按 GBK 解中文→语法错误→静默退出）；2) 上面 sd-0c1 输出的 EXIT 是否为 99。' -ForegroundColor Yellow
           } else {
-            Write-Host ("[0c1] stardesk.json 已落盘（{0} B）" -f (Get-Item $sdJson).Length)
+            $sd = Get-Content -LiteralPath $sdJson -Raw -Encoding UTF8 | ConvertFrom-Json
+            Write-Host ("[0c1] stardesk.json 已落盘（{0} B）：state={1} deviceId={2} codeSource={3}" -f (Get-Item $sdJson).Length, $sd.state, $sd.deviceId, $sd.codeSource)
+            if (-not $sd.deviceId) {
+              Write-Host '[0c1] ⚠️ 设备 ID 为空：主程序多半没在交互会话里跑起来（SYSTEM/session 0 下会立刻退）。' -ForegroundColor Yellow
+              Write-Host '[0c1]    邮件里 StarDesk 段会缺失。看 _state\stardesk.log 的「控制台会话 = 」那行。' -ForegroundColor Yellow
+            }
           }
       - name: 0b2. 会话归属校正（控制台交给 a）+ 装 SYSTEM 交接任务 + 桌面「切到 UU远程」快捷方式 + 无感自动交接
         shell: pwsh

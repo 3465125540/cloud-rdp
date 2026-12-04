@@ -1028,7 +1028,7 @@ def main():
 
     # ---------------- 工作台透出「数据/快照恢复状态」 ----------------
     print("[工作台恢复状态]")
-    check("T168 server.py 版本 1.6.19", server.VERSION == "1.6.19", server.VERSION)
+    check("T168 server.py 版本 1.6.21", server.VERSION == "1.6.21", server.VERSION)
     check("T169 存在 read_restore_status()", callable(getattr(server, "read_restore_status", None)))
     check("T170 restore_kind 口径与脚本侧一致",
           (server.restore_kind("OK") == "ok" and server.restore_kind("PARTIAL") == "ok"
@@ -3115,29 +3115,33 @@ def main():
           and "本次数据/快照未恢复，新数据也无法上传 139" in wf_txt)
 
     # ---------------- StarDesk 替代收费 UU远程（2026-12-04）----------------
-    # 为什么换：StarDesk 的 Remote Assist 与 UU远程 同款 —— 「设备 ID + 验证码」，
-    # 不需要两边登录同一账号。差异是它没有 CLI、验证码是会话级的，故取码必须三级降级。
+    # 为什么换：StarDesk 的 Remote Assist 与 UU远程 同款 —— 主控端输入「设备 ID」即可。
+    # ★ 2026-12-04 云机实测修正了最初的错误假设（当时以为要做 UIA 三级降级）：
+    #   StarDesk 就是网易 GameViewer 换皮，设备身份落在
+    #   C:\ProgramData\StarDesk\user_info.ini 的 [General] deviceId=<16位字母数字>，
+    #   读 ini 就够了；1.4.2 还自带 bin\stardeskmgr.exe CLI（--list-devices）。
     import os as _os
     _sd_path = _os.path.join(repo_dir, "scripts", "install-stardesk.ps1")
-    check("T581 ★ 新建 install-stardesk.ps1（设备 ID + 验证码，与 UU远程 同款）",
+    check("T581 ★ 新建 install-stardesk.ps1（设备 ID 通道，与 UU远程 同款）",
           _os.path.exists(_sd_path))
     _sd = open(_sd_path, encoding="utf-8-sig").read() if _os.path.exists(_sd_path) else ""
-    check("T582 ★ 安装分层：winget Stardesk.Stardesk --silent；已装最新版退出码 -1978335189 也算成功",
-          "Stardesk.Stardesk" in _sd and "--silent" in _sd and "-1978335189" in _sd)
-    check("T583 ★ 取码三级降级：配置探测 → 剪贴板「复制」按钮 → UIA 控件树",
-          "Read-StarDeskIdentityFromConfig" in _sd
-          and "Invoke-StarDeskCopyProbe" in _sd
-          and "Read-StarDeskIdentityFromUia" in _sd
-          and "function Get-StarDeskIdentity" in _sd)
-    check("T584 ★ UIA 依赖齐备：UIAutomationClient + UIAutomationTypes + InvokePattern + Get-Clipboard",
-          "UIAutomationClient" in _sd and "UIAutomationTypes" in _sd
-          and "InvokePattern" in _sd and "Get-Clipboard" in _sd)
-    check("T585 ★ 验证码正则同时兼容中英文标签（device id / 设备 ID / 验证码）",
-          "device\\s*id" in _sd and "设备\\s*ID" in _sd and "验证码" in _sd)
-    check("T586 ★ 状态 JSON 字段：stardesk.json / verificationCode / codeSource",
-          "stardesk.json" in _sd and "verificationCode" in _sd and "codeSource" in _sd)
-    check("T587 ★ 环境变量透出：STARDESK_REMOTE= / STARDESK_DEVICE= / STARDESK_CODE=",
-          "STARDESK_REMOTE=" in _sd and "STARDESK_DEVICE=" in _sd and "STARDESK_CODE=" in _sd)
+    check("T582 ★ 安装走官方 1.4.2 直链 + NSIS /S（winget 的 1.0.5 会被强制升级，只作兜底）",
+          "StarDesk_Setup_1.4.2" in _sd and "'/S'" in _sd
+          and "Install-StarDeskViaWinget" in _sd and "-1978335189" in _sd)
+    check("T583 ★ 设备身份从 ini 读：C:\\ProgramData\\StarDesk\\user_info.ini 的 [General] deviceId",
+          "user_info.ini" in _sd and "deviceId" in _sd
+          and "Get-StarDeskIdentityFromIni" in _sd and "Read-IniValue" in _sd)
+    check("T584 ★ CLI 兜底：bin\\stardeskmgr.exe --list-devices（1.4.2 才带，走 IPC 需同会话）",
+          "stardeskmgr.exe" in _sd and "--list-devices" in _sd
+          and "Get-StarDeskIdentityFromCli" in _sd)
+    check("T585 ★ 主程序必须在交互会话跑（SYSTEM/session 0 下会立刻退）→ PsExec -i <console> 拉起",
+          "Get-ConsoleSessionId" in _sd and "PsExec64.exe" in _sd
+          and "-i $sid" in _sd and "quser" in _sd)
+    check("T586 ★ 状态 JSON 字段：stardesk.json / deviceId / uuid / codeSource / sessionId",
+          "stardesk.json" in _sd and "deviceId" in _sd and "uuid" in _sd
+          and "codeSource" in _sd and "sessionId" in _sd)
+    check("T587 ★ 环境变量透出：STARDESK_REMOTE= / STARDESK_DEVICE= / STARDESK_UUID=",
+          "STARDESK_REMOTE=" in _sd and "STARDESK_DEVICE=" in _sd and "STARDESK_UUID=" in _sd)
     check("T588 ★ 0c1 用 SYSTEM 计划任务跑，等待条件是 EXIT= 标记且上限 1380s（对齐 timeout-minutes 25）",
           "CloudRDP-StarDesk-0c1" in wf_txt and "sd-0c1.out" in wf_txt
           and "Select-String -LiteralPath $sdOut -Pattern \"^EXIT=\"" in wf_txt
@@ -3148,9 +3152,9 @@ def main():
     check("T590 ★ 桌面连接信息文件：_CloudRDP_StarDesk连接信息.txt（Public → 用户桌面 → 状态目录三档回落）",
           "_CloudRDP_StarDesk连接信息.txt" in _sd and "$env:PUBLIC" in _sd
           and "stardesk-info.txt" in _sd)
-    check("T591 ★ 0e 邮件含「备用通道（StarDesk」段 + 会话级验证码提示（重启会变，连不上回机器重看）",
+    check("T591 ★ 0e 邮件含「备用通道（StarDesk」段：只发设备 ID + 「验证码到机器上看」",
           "备用通道（StarDesk" in cmsg_txt and "stardesk.json" in cmsg_txt
-          and "会话级" in cmsg_txt)
+          and "设备 ID" in cmsg_txt and "没有固定密码" in cmsg_txt)
     check("T592 ★ fail-soft：脚本永远 exit 0 + 默认不发信（0e 合并）",
           _sd.rstrip().endswith("exit 0") and "-not $Mail" in _sd)
 
@@ -3262,7 +3266,7 @@ def main():
             # ---- T597 邮件正文（0e 那封「连接信息」必须带 StarDesk 段）----
             with open(_sj, "w", encoding="utf-8") as _fh:
                 json.dump({"machine": "a (selftest)", "deviceId": "123456789",
-                           "verificationCode": "A1B2C3", "codeSource": "config"}, _fh,
+                           "uuid": "1111-2222", "codeSource": "ini"}, _fh,
                           ensure_ascii=False)
             _env2 = dict(_env)
             _env2.update({"MAIL_SMTP_HOST": "smtp.selftest.invalid", "MAIL_USER": "x@selftest.invalid",
@@ -3273,9 +3277,9 @@ def main():
                  "-File", _cm, "-Ip", "100.64.0.1", "-User", "a", "-Pass", "x", "-DryRun"],
                 env=_env2, capture_output=True, timeout=240)
             _body = _dec_ps(_r2.stdout) + _dec_ps(_r2.stderr)
-            check("T597 ★ 实跑 0e 邮件正文含 StarDesk 段（设备 ID / 验证码 / 会话级提示）",
+            check("T597 ★ 实跑 0e 邮件正文含 StarDesk 段（设备 ID + 「没有固定密码」提示）",
                   "备用通道（StarDesk" in _body and "123456789" in _body
-                  and "A1B2C3" in _body and "会话级" in _body,
+                  and "设备 ID" in _body and "没有固定密码" in _body,
                   "rc=%s len=%d" % (_r2.returncode, len(_body)))
             _t597_done = True
         except Exception as _ex:

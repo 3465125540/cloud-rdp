@@ -1829,60 +1829,68 @@ POST 内容正确 / 返回后清标记并提示「已同步到池子」/ 失败�
 **验证**：两个 ps1 通过 PSParser 语法检查；selftest 新增 T559-T565，全量 659 PASS / 0 FAIL（同时把 T525 的 acc-7 断言改为「存在即必须 disabled」，适配工作台自动部署）。
 
 
-### 34. UU远程收费 → 换 StarDesk（设备 ID + 验证码，v1.6.20）
+### 34. UU远程收费 → 换 StarDesk（设备 ID 通道，v1.6.21）
 
-**背景**：UU远程（网易 GameViewer）开始收费。StarDesk 的 **Remote Assist** 提供同款模型 —— 被控端开「远程支持 → 开始会话」，把「设备 ID + 验证码」发给主控端，主控端输入即连，**不需要两边登录同一个账号**，也不需要额外组网。
+**背景**：UU远程（网易 GameViewer）开始收费。StarDesk 的 **Remote Assist** 提供同款模型 —— 主机把「设备 ID」给主控端，对方输入即可发起远程支持。
 
-**架构**：
+**实测事实**（2026-12-04 云机 `100.105.225.32`，改这段前必读）：
 
-```text
-主控端（手机/电脑）
-  └─ StarDesk 客户端 →「远程支持」→ 输入 设备 ID + 验证码
-       └─ StarDesk 官方通道（自动打洞，打不通走中继）
-            └─ 云机（账户 a 的控制台会话）
-```
+1. **StarDesk 就是网易 GameViewer 换皮**：日志里是 `GameViewerApplication` / `nrdbusiness.cpp` / `channel: webcoop`，ini 布局与 UU远程 一脉相承。
+2. **安装**：NSIS 静默 `/S`，装到 `C:\Program Files\StarDesk`，主程序 `bin\StarDesk.exe`。
+3. **版本**：winget 里的 `1.0.5` 会被**强制升级**到 `1.4.2`（1.4.2 才带 `bin\stardeskmgr.exe` CLI）。脚本直接用官方 1.4.2 直链，省一次升级往返。
+4. **设备身份**：`C:\ProgramData\StarDesk\user_info.ini`
 
-**和上一代远程方案的关键差异**（改这段前必读）：
+   ```ini
+   [General]
+   deviceId=aeawwettlqabsufa
+   ```
 
-| 维度 | 旧（带 CLI 的远程工具 + Tailscale 直连） | 新（StarDesk Remote Assist） |
+   16 位字母数字（**不是**纯数字）；`uuid` 在 `config.ini`。
+5. **主程序必须在交互会话里跑**：SYSTEM / session 0 下 `StarDesk.exe` 起了立刻退，只有交互会话才会生成 `user_info.ini`。脚本用安装目录自带的 `bin\PsExec64.exe -i <console session>` 拉起。
+6. **CLI**：`stardeskmgr --list-devices` 走 IPC（要求与主程序同会话），跨会话调用报 `Empty response from main application`（exit=4）—— 所以**读 ini 比调 CLI 稳**。
+7. **没有固定密码**：Remote Assist 的验证码是会话级的，当前渠道默认还要账号登录。邮件只发「设备 ID + 怎么用」，验证码留人工看。
+
+**取设备 ID 的顺序**（每级 fail-soft）：
+
+| 级别 | 手段 | 说明 |
 |---|---|---|
-| 取码入口 | 官方 CLI `--get-id` / `--password` | **无公开 CLI**，只能读配置 / 读界面 |
-| 凭据形态 | 固定密码（长期有效） | **验证码是会话级/一次性**，重启 StarDesk 就重生成 |
-| 依赖 | 双端先连同一个 Tailscale 网络 | 无需组网，直连官方通道 |
-| 自动化难度 | 低（CLI 直写） | 高（三级降级探测，全失败也只是 PARTIAL） |
+| ① | 读 `C:\ProgramData\StarDesk\user_info.ini` 的 `deviceId` | **首选**，实测稳定；兼容 `%APPDATA%` / `systemprofile` / `LocalService` 等账户布局 |
+| ② | 读 `config.ini` 的 `uuid` | 兜底标识（能定位机器，但不是设备 ID） |
+| ③ | `bin\stardeskmgr.exe --list-devices` | 要求主程序在同会话，多数情况拿不到 |
 
-**取码三级降级**（任何一级成功即停，全失败**绝不阻断开机**）：
-
-| 级别 | 函数 | 做法 |
-|---|---|---|
-| ① 配置探测 | `Read-StarDeskIdentityFromConfig` | 扫 `%APPDATA%` / `%LOCALAPPDATA%` / `%LOCALAPPDATA%\Programs` / `systemprofile` / `LocalService` / `%PROGRAMDATA%` 下的 StarDesk 目录，只读 `json/ini/toml/conf/cfg`；JSON 解析失败再正则兜底 |
-| ② 剪贴板探测 | `Invoke-StarDeskCopyProbe` | 用 UI Automation 找主窗口里的「复制 / 分享 / Copy / Share」按钮并 `Invoke`，再读剪贴板，从复制的原文里正则抠 ID + 验证码。**这条最贴近官方行为**（官方帮助中心就是让你点「复制」再发给对方） |
-| ③ 控件树探测 | `Read-StarDeskIdentityFromUia` | 遍历 UIA 控件树，取 `Name`/`AutomationId` 含「验证码 / Verification Code」的 `Text` 控件的相邻文本，或 `ValuePattern.Value` |
-
-**安装分层**（全 fail-soft）：已装？多候选路径 + `Depth 3` 有界扫描 → 跳过；否则 `winget install --id Stardesk.Stardesk --exact --silent`（已是最新版退出码 `-1978335189` 也算成功）；winget 失败且配了 `CLOUDRDP_STARDESK_URL` → 下载官方包 + NSIS `/S`（**不用 `-Wait`**：NSIS 在 SYSTEM / session 0 下主进程可能不退出，改为轮询 exe 落盘）；最后拉起主程序（UIA 必须有窗口）。
+全失败 → `state=PARTIAL`，邮件/桌面 txt 明确写「请到机器上打开 StarDesk 查看」。
 
 **开机流程落点**：
 
 | 步骤 | 变化 |
 |---|---|
-| 0c1 | 新建 `install-stardesk.ps1`：装 → 启 → 三级降级取码 → 打印 / 写状态 / 桌面 txt |
-| 0e 邮件 | 「备用通道」段改为 StarDesk（机器 / 设备 ID / 验证码 / 会话级提示），**并进同一封**（139 对近似重复邮件只投一封） |
-| 第 10 步 | `reinstall-apps.ps1` 数据恢复完成后，**延后安装 UU远程**（`-NoMail`），与云盘数据一起恢复；装不上不影响 RDP / StarDesk 主通道 |
-| 会话交接 | `session-lib.ps1` / `session-handover.ps1` / `CloudRDP-UUHandover` 全部不变（StarDesk 与 UU 同为「屏幕镜像」工具，交接逻辑通用） |
+| 0c1 | `install-stardesk.ps1`：装 1.4.2 → PsExec 在交互会话拉起主程序 → 读 ini 拿设备 ID → 打印 / 写状态 / 桌面 txt |
+| 0e 邮件 | 「备用通道」段改为 StarDesk（机器 / 设备 ID / 「验证码到机器上看」），**并进同一封**（139 对近似重复邮件只投一封） |
+| 第 10 步 | `reinstall-apps.ps1` 数据恢复完成后，**延后安装 UU远程**（`-NoMail`）；装不上不影响 RDP / StarDesk 主通道 |
+| 会话交接 | `session-lib.ps1` / `session-handover.ps1` / `CloudRDP-UUHandover` 全部不变 |
 
 **连接信息**（Actions 日志 + 0e 邮件 + 桌面 `_CloudRDP_StarDesk连接信息.txt` 三处）：
 - 账户：`a`；机器：Tailscale 主机名 + 100.x IP（不是随机 `runnervmXXXX`）
-- 设备 ID + 验证码：`codeSource` 标明来自 `config` / `clipboard` / `uia` / `none`
-- 状态文件：`_state` 下的 `stardesk.json`（含 `state / deviceId / verificationCode / codeSource / version`）
+- 设备 ID：16 位字母数字；`codeSource` 标明来自 `ini` / `cli` / `none`
+- 状态文件：`_state` 下的 `stardesk.json`（含 `state / deviceId / uuid / codeSource / version / sessionId`）
 
-**主控端怎么用**：① 装 StarDesk 客户端；② 打开「远程支持」；③ 输入上面的「设备 ID + 验证码」。
-**验证码是会话级的** —— 重启或刷新 StarDesk 后会变，连不上就回机器重看（这句已写进邮件正文，避免被当成失效）。
+**主控端怎么用**：① 装 StarDesk 客户端；② 打开「远程支持」；③ 输入设备 ID。
+**验证码**：StarDesk 没有固定密码，会话级验证码需在机器上打开 StarDesk 查看。
 
-**SYSTEM 任务的两个坑**（真机踩过）：
-1. 脚本内部再嵌套建 SYSTEM 任务，在 GHA 的 job object 里起不来 → 白等满 20 分钟超时。必须把 SYSTEM 提到 **step 层**。
-2. **SYSTEM 任务不继承 step 的 env** → 包装脚本里必须显式 `$env:XXX = '...'` 赋值，否则 `CLOUDRDP_SYS_DIR` / `GITHUB_ENV` / `CLOUDRDP_STARDESK_URL` 全是空，状态 JSON 写到 `C:\` 根、`STARDESK_*` 透出静默失效。
+**三个硬坑**（真机全踩过）：
 
-**验证**：`workbench/selftest.py` T581–T597 钉死 StarDesk 安装分层 / 三级降级 / 环境透出 / 邮件段 / 会话级提示 / fail-soft / 旧方案零残留；其中 **T596–T597 是实跑闸门**（`-DryRun` 真起进程，验 `stardesk.json` + 桌面 txt + 邮件正文），不再只做源码 grep。真机派发 run 后读 `_state` 下的 `stardesk.json` 确认 `state=OK`（或 `PARTIAL` + `codeSource=none` 时按提示到机器上看）。
+1. **脚本必须 UTF-8 with BOM** —— 0c1 用 `powershell.exe` 5.1 跑，无 BOM 的 UTF-8 会按 GBK 解码中文注释 → 引号/括号被吞 → 语法错 → 脚本静默不执行（`sd-0c1.out` 只有一行 `EXIT=`，什么都不产出）。selftest **T598** 钉死这条。
+2. **`$LASTEXITCODE` 为空不能写成 `EXIT=`** —— 那会让 0c1 的 `^EXIT=` 立刻匹配、秒过并 success（假绿）。空码一律记 `EXIT=99`（T599）。
+3. **SYSTEM 任务不继承 step 的 env** —— 包装脚本必须显式 `$env:XXX = '...'` 赋值，否则 `CLOUDRDP_SYS_DIR` / `GITHUB_ENV` / `CLOUDRDP_STARDESK_URL` 全是空。
+
+**验证**：`workbench/selftest.py` T581–T599 钉死安装源 / ini 取 ID / CLI 兜底 / 交互会话 / 状态字段 / 邮件段 / BOM 铁律 / fail-soft / 旧方案零残留；其中 **T596–T597 是实跑闸门**（用 `powershell.exe` 5.1 真起进程，验 `stardesk.json` + 桌面 txt + 邮件正文）。
+
+真机端到端实测（`100.105.225.32`）：
+
+```json
+{ "state": "OK", "deviceId": "aeawwettlqabsufa", "codeSource": "ini",
+  "version": "1.4.2.9048", "sessionId": 2 }
+```
 
 ## 五、目录结构
 

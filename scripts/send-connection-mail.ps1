@@ -78,7 +78,8 @@ try {
 # ── 备用通道（StarDesk）：并进**同一封**邮件 ──────────────────────────────────
 # StarDesk 替代收费的 UU远程；Remote Assist 是「设备 ID + 验证码」同款模型。
 # 只放连接必需项，不塞下载链接/排查块（139 反垃圾按内容评分）。
-# ★ 验证码是**会话级**的（重启 StarDesk 就重生成），正文必须写这句，否则用户会以为失效。
+# ★ 实测（2026-12-04）：StarDesk **没有固定密码**，验证码是会话级的、且当前渠道默认
+#   要账号登录 —— 所以邮件只发「设备 ID + 怎么用」，不硬凑一个会过期的码。
 $sdLines = @()
 try {
     $sdDir = if ($env:CLOUDRDP_SYS_DIR) { [string]$env:CLOUDRDP_SYS_DIR }
@@ -86,17 +87,15 @@ try {
     $sdJson = Join-Path (Join-Path $sdDir '_state') 'stardesk.json'
     if (Test-Path -LiteralPath $sdJson) {
         $s = Get-Content -LiteralPath $sdJson -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($s.deviceId -or $s.verificationCode) {
-            $sdCode = if ($s.verificationCode) { [string]$s.verificationCode } else { '(未取到，请到机器上打开 StarDesk 查看)' }
+        if ($s.deviceId) {
             $sdLines = @(
                 ''
                 '备用通道（StarDesk，主通道连不上时用）：'
                 "  机器     : $($s.machine)"
                 "  设备 ID  : $($s.deviceId)"
-                "  验证码   : $sdCode"
                 ''
-                '怎么用：装 StarDesk → 远程支持 → 输入「设备 ID + 验证码」。'
-                '  注意：验证码是会话级的，重启/刷新 StarDesk 后会变，连不上就回机器重看。'
+                '怎么用：装 StarDesk → 远程支持 → 输入上面的「设备 ID」。'
+                '  验证码：StarDesk 没有固定密码，会话级验证码请在机器上打开 StarDesk 查看。'
             )
         }
     }

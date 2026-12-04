@@ -6,68 +6,68 @@
   为什么换它：UU远程（网易 GameViewer）2026 年起收费。StarDesk 的 Remote Assist
   提供同款「设备 ID + 验证码」连接模型，且免费。
 
-  ★ StarDesk 的本质差异（决定了本脚本的形态，改之前必读）：
-    1. StarDesk **没有公开 CLI**，取不到 `--get-id` / `--password` 这种入口，
-       设备 ID 与验证码只能「读配置」或「读界面」。
-    2. StarDesk **没有固定密码**，Remote Assist 的验证码是**会话级/一次性**的
-       （官方原文：treat the verification code like a one-time key），
-       关掉/重启 StarDesk 会重新生成。所以本脚本每次都重新探测，不缓存旧码。
-    3. 因此连接模型与 UU远程 同款：主控端输入「设备 ID + 验证码」即可连，
-       不需要两边登录同一个账号。
+  ★ 实测事实（2026-12-04 云机 100.105.225.32，改本脚本前必读）：
+    1. StarDesk 就是网易 GameViewer 换皮 —— 日志里是 `GameViewerApplication` /
+       `nrdbusiness.cpp` / `channel: webcoop`，所以 ini 布局和 UU远程 一脉相承。
+    2. 安装：NSIS 静默 `/S`，装到 `C:\Program Files\StarDesk`，主程序 `bin\StarDesk.exe`。
+    3. **1.0.5（winget 里的版本）会被强制升级到 1.4.2**，而 1.4.2 才带 CLI
+       （`bin\stardeskmgr.exe`）。所以这里直接用官方直链装 1.4.2，省掉一次升级往返。
+    4. 设备身份落在 `C:\ProgramData\StarDesk\user_info.ini`：
+         [General]
+         deviceId=aeawwettlqabsufa      ← 16 位字母数字（不是纯数字！）
+       `uuid` 在 `config.ini`。这两个文件由**主程序**在交互会话里跑起来后才生成。
+    5. **主程序必须在交互会话（控制台 session）里跑**：SYSTEM / session 0 下
+       `StarDesk.exe` 会立刻退出（实测 pid 起了又没，日志无 client 记录）。
+    6. CLI `stardeskmgr --list-devices` 走 IPC（要求与主程序同会话），跨会话调用报
+       `Empty response from main application`（exit=4）。**读 ini 比调 CLI 稳**。
+    7. StarDesk **没有固定密码**：Remote Assist 的验证码是会话级的，且当前渠道
+       （webcoop）默认要账号登录。所以邮件只发「设备 ID + 怎么用」，验证码留人工看。
 
-  取码三级降级（任何一级成功即停，全失败也绝不阻断开机）：
-    ① 配置探测   Read-StarDeskIdentityFromConfig
-                 扫 %APPDATA% / %LOCALAPPDATA% / %LOCALAPPDATA%\Programs /
-                 systemprofile / LocalService / %PROGRAMDATA% 下的 StarDesk 目录，
-                 只读 json/ini/toml/conf/cfg，JSON 解析失败再正则兜底。
-    ② 剪贴板探测 Invoke-StarDeskCopyProbe
-                 用 UI Automation 找 StarDesk 主窗口里的「复制 / 分享 / Copy / Share」
-                 按钮并 Invoke，再读剪贴板，从复制的原文里正则抠出 ID + 验证码。
-                 这条最贴近官方行为（官方帮助中心就是让你点「复制」再发给对方）。
-    ③ 控件树探测 Read-StarDeskIdentityFromUia
-                 遍历 UIA 控件树，取 Name/AutomationId 含「验证码 / Verification Code」
-                 的 Text 控件的相邻文本，或 ValuePattern.Value。
+  取设备 ID 的顺序（每级都 fail-soft）：
+    ① 读 `C:\ProgramData\StarDesk\user_info.ini` 的 `deviceId`
+       （首选，实测稳定；兼容 `%APPDATA%` / `systemprofile` 等其它账户路径）
+    ② 读 `config.ini` 的 `uuid`（兜底标识，不是设备 ID，但能定位到机器）
+    ③ 调 `bin\stardeskmgr.exe --list-devices`（要求主程序在同会话，多数情况拿不到）
     全部失败 → state=PARTIAL，邮件/桌面 txt 明确写「请到机器上打开 StarDesk 查看」。
 
   安装策略（分层，全部 fail-soft）：
-    ① 已装？ 多候选路径 + 有界扫描（Depth 3）→ 跳过安装
-    ② winget install --id Stardesk.Stardesk --exact --silent
-       （已装最新版退出码 -1978335189 也算成功）
-    ③ winget 失败且配了 CLOUDRDP_STARDESK_URL → 下载官方安装包 + NSIS `/S`
-    ④ 拉起主程序（UIA 需要窗口；无窗口就取不到码）
+    ① 已装且版本 >= 1.4？ → 直接用（1.4+ 才有 CLI / 稳定设备身份）
+    ② 下载官方 1.4.2 直链 → NSIS `/S` → 轮询 exe 版本号变化
+    ③ winget 兜底（版本老，会被强制升级，仅作最后手段）
+    ④ 在交互会话拉起主程序（PsExec -i <console session>），等它生成 user_info.ini
 
 .NOTES
   环境变量：
-    CLOUDRDP_SYS_DIR        系统目录（日志 / 状态 JSON 落这里），默认 D:\cloudrdp-sys
-    CLOUDRDP_STARDESK_URL   官方安装包直链（可选，覆盖 winget 兜底用）
-    RDP_USERNAME            被控账户（默认 a）
-    MAIL_*                  与 0e 步同一套 SMTP（默认不发信，0e 合并；-Mail 才单独发）
+    CLOUDRDP_SYS_DIR          系统目录（日志 / 状态 JSON），默认 D:\cloudrdp-sys
+    CLOUDRDP_STARDESK_URL     覆盖安装包直链（默认官方 1.4.2）
+    CLOUDRDP_STARDESK_MACHINE 机器标识覆盖（mail-test 单跑用）
+    RDP_USERNAME              被控账户（默认 a）
+    MAIL_*                    与 0e 步同一套 SMTP（默认不发信，0e 合并；-Mail 才单独发）
   退出码：始终 0（安装 / 取码 / 发信失败都不阻断开机）。
   状态写 <sysdir>\_state\stardesk.json，并透出 STARDESK_* 到 GITHUB_ENV。
-  开关：-SkipInstall / -NoSetCode（跳过取码）/ -NoMail / -Mail / -DryRun / -RefreshOnly。
+  开关：-SkipInstall / -NoSetCode / -NoMail / -Mail / -DryRun / -RefreshOnly。
   日志：默认 <sysdir>\_state\stardesk.log（用 -LogPath 覆盖）。
 
-  ★ 0c1 必须用 SYSTEM 计划任务跑（per-machine 安装 + 被控账户 a 的会话），
-    但 **SYSTEM 任务不继承 step 的环境变量** —— 所以 windows-rdp.yml 的包装脚本里
-    会显式 `$env:XXX = '...'` 赋值，否则 CLOUDRDP_SYS_DIR / GITHUB_ENV /
-    CLOUDRDP_STARDESK_URL 全是空。
+  ★★ 本文件必须保存为 **UTF-8 with BOM**：0c1 用 powershell.exe 5.1 跑，
+     无 BOM 的 UTF-8 会被按 GBK 解码 → 中文注释变乱码 → 语法错 → 脚本静默不执行
+     （2026-12-04 真机事故：sd-0c1.out 只有一行 "EXIT="，什么都没产出）。
 #>
 [CmdletBinding()]
 param(
-    [string]$InstallDir = '',
+    [string]$InstallDir = 'C:\Program Files\StarDesk',
     [string]$DataDir    = $(if ($env:CLOUDRDP_DATA_DIR) { [string]$env:CLOUDRDP_DATA_DIR } else { 'D:\a\cloud-rdp' }),
     [string]$LogPath    = '',
     [string]$MailTo     = '',
-    # 官方安装包直链（未文档化，留空则只走 winget；由仓库变量 CLOUDRDP_STARDESK_URL 覆盖）
-    [string]$InstallerUrl = $(if ($env:CLOUDRDP_STARDESK_URL) { [string]$env:CLOUDRDP_STARDESK_URL } else { '' }),
-    # 等主程序出窗口的上限（秒）—— UIA 必须有窗口
-    [int]$ProbeSeconds  = 45,
+    # 官方安装包直链（实测可用；1.4.2 才带 stardeskmgr.exe CLI）
+    [string]$InstallerUrl = $(if ($env:CLOUDRDP_STARDESK_URL) { [string]$env:CLOUDRDP_STARDESK_URL }
+                              else { 'https://dl.stardesk.net/StarDesk_Setup_1.4.2.9048_0728184956_webcoop.exe' }),
+    # 等主程序生成 user_info.ini 的上限（秒）
+    [int]$ProbeSeconds  = 60,
     [switch]$SkipInstall,
     [switch]$NoSetCode,
     [switch]$NoMail,
     [switch]$Mail,
     [switch]$DryRun,
-    # 只重读 ID / 验证码，不装不启（真机排查 / 0c1b 重探测用）
     [switch]$RefreshOnly
 )
 
@@ -88,7 +88,6 @@ function Log([string]$m) {
             Out-File -LiteralPath $LogPath -Append -Encoding utf8 } catch { }
 }
 function Set-GhEnv([string]$kv) {
-    # GITHUB_ENV 必须是 UTF-8（机器名里可能带中文，用 ascii 会变成问号）
     if ($env:GITHUB_ENV) { try { $kv | Out-File $env:GITHUB_ENV -Append -Encoding utf8 } catch { } }
 }
 function Write-Status($obj) {
@@ -98,7 +97,7 @@ function Write-Status($obj) {
 
 $rdpUser = if ($env:RDP_USERNAME) { [string]$env:RDP_USERNAME } else { 'a' }
 
-# ---------------------------------------------------------------- 机器标识（账户 a + Tailscale，不用随机 runnervmXXXX）
+# ---------------------------------------------------------------- 机器标识（Tailscale，不用随机 runnervmXXXX）
 function Find-Tailscale {
     foreach ($p in @(
         'C:\Program Files\Tailscale\tailscale.exe',
@@ -135,377 +134,249 @@ function Get-SDMachineIdentity {
 
 # ---------------------------------------------------------------- 安装
 function Find-StarDeskExe {
-    $cands = New-Object System.Collections.Generic.List[string]
-    if ($InstallDir) { $cands.Add((Join-Path $InstallDir 'StarDesk.exe')) }
-    foreach ($b in @($env:LOCALAPPDATA, $env:APPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
-        if (-not $b) { continue }
-        $cands.Add((Join-Path $b 'StarDesk\StarDesk.exe'))
-        $cands.Add((Join-Path $b 'Programs\StarDesk\StarDesk.exe'))
-    }
-    if ($DataDir) { $cands.Add((Join-Path $DataDir 'StarDesk\StarDesk.exe')) }
-    foreach ($p in $cands) {
-        if ($p -and (Test-Path -LiteralPath $p)) { return $p }
-    }
-    # 有界扫描兜底（安装器可能装到奇怪位置；Depth 3 足够，别把磁盘扫穿）
-    foreach ($r in @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
-        if (-not $r -or -not (Test-Path -LiteralPath $r)) { continue }
-        try {
-            $hit = Get-ChildItem -LiteralPath $r -Recurse -Depth 3 -File -Filter 'StarDesk.exe' -ErrorAction SilentlyContinue |
-                   Select-Object -First 1
-            if ($hit) { return $hit.FullName }
-        } catch { }
-    }
-    # ★ 必须 `,@(...)`：PowerShell 会把单元素数组解包成标量，调用方 `.Count` 就炸了
-    return ,@()
+    foreach ($p in @(
+        (Join-Path $InstallDir 'bin\StarDesk.exe'),
+        (Join-Path $InstallDir 'StarDesk.exe'),
+        "$env:ProgramFiles\StarDesk\bin\StarDesk.exe",
+        "${env:ProgramFiles(x86)}\StarDesk\bin\StarDesk.exe"
+    )) { if ($p -and (Test-Path -LiteralPath $p)) { return $p } }
+    return ''
 }
 
-function Install-StarDeskViaWinget {
-    $winget = Get-Command winget -ErrorAction SilentlyContinue
-    if (-not $winget) { return [ordered]@{ ok = $false; note = 'winget 不可用' } }
-    $wout = Join-Path $env:TEMP ('sd-winget-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.log')
-    Say '通过 winget 安装 StarDesk（Stardesk.Stardesk）...'
-    try {
-        $args = @(
-            'install', '--id', 'Stardesk.Stardesk', '--exact', '--silent',
-            '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity',
-            '--log', $wout
-        )
-        $p = Start-Process -FilePath $winget.Source -ArgumentList $args -NoNewWindow -PassThru -ErrorAction Stop
-        # 装机 + 依赖可能十几分钟；这里给 15 分钟，超时就 Kill 让后续探测兜底
-        if (-not $p.WaitForExit(900000)) { try { $p.Kill() } catch { } ; return [ordered]@{ ok = $false; note = 'winget 超时（15 分钟）' } }
-        $code = $p.ExitCode
-        Log ("winget exit=$code log=$wout")
-        # 0          = 成功
-        # -1978335189 = APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE（已是最新版）
-        if ($code -eq 0 -or $code -eq -1978335189) {
-            return [ordered]@{ ok = $true; note = "winget 安装成功（exit=$code）" }
-        }
-        return [ordered]@{ ok = $false; note = "winget 失败（exit=$code，日志 $wout）" }
-    } catch {
-        return [ordered]@{ ok = $false; note = ('winget 异常: ' + $_.Exception.Message) }
-    }
+function Get-StarDeskVersion([string]$Exe) {
+    if (-not $Exe) { return '' }
+    try { return [string](Get-Item -LiteralPath $Exe).VersionInfo.FileVersion } catch { return '' }
 }
 
-function Install-StarDeskViaDownload {
-    if ([string]::IsNullOrWhiteSpace($InstallerUrl)) {
-        return [ordered]@{ ok = $false; note = '未配置 CLOUDRDP_STARDESK_URL，无直链可下' }
+function Test-StarDeskModern([string]$Exe) {
+    # 1.4+ 才带 stardeskmgr.exe CLI 与稳定的 user_info.ini 布局
+    $v = Get-StarDeskVersion $Exe
+    if ($v -match '^(\d+)\.(\d+)') {
+        $maj = [int]$Matches[1]; $min = [int]$Matches[2]
+        if ($maj -gt 1 -or ($maj -eq 1 -and $min -ge 4)) { return $true }
+    }
+    return $false
+}
+
+function Install-StarDeskViaDownload([string]$Url) {
+    if ([string]::IsNullOrWhiteSpace($Url)) {
+        return [ordered]@{ ok = $false; note = '未配置安装包直链' }
     }
     $tmp = Join-Path $env:TEMP 'stardesk_setup.exe'
     try {
-        Say ("下载 StarDesk：" + $InstallerUrl)
-        Invoke-WebRequest -Uri $InstallerUrl -OutFile $tmp -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop
-        if ((Get-Item -LiteralPath $tmp).Length -lt 2MB) {
-            return [ordered]@{ ok = $false; note = '下载文件小于 2MB，疑似失败' }
-        }
+        Say ("下载 StarDesk：" + $Url)
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing -TimeoutSec 600 -ErrorAction Stop
+        $mb = [math]::Round((Get-Item -LiteralPath $tmp).Length / 1MB, 1)
+        Log ("下载完成 {0}MB in {1}s" -f $mb, [int]$sw.Elapsed.TotalSeconds)
+        if ($mb -lt 20) { return [ordered]@{ ok = $false; note = "下载文件仅 $mb MB，疑似失败" } }
+
         Say '静默安装 StarDesk（NSIS /S）...'
         # ★ 不用 -Wait：NSIS 在 SYSTEM / session 0 下主进程可能不退出，-Wait 会挂到超时。
-        #   正确做法：只轮询 exe 是否落盘（最多 5 分钟），出现即认为装好。
+        #   改为轮询主程序版本号变化（最多 4 分钟）。
         Start-Process -FilePath $tmp -ArgumentList '/S' -ErrorAction SilentlyContinue | Out-Null
         $ok = $false
-        for ($k = 0; $k -lt 60; $k++) {
-            Start-Sleep -Seconds 5
-            $found = Find-StarDeskExe
-            if ($found -and $found.Count -gt 0) { $ok = $true; break }
+        for ($k = 0; $k -lt 80; $k++) {
+            Start-Sleep -Seconds 3
+            $exe = Find-StarDeskExe
+            if ($exe -and (Test-StarDeskModern $exe)) { $ok = $true; break }
         }
-        Log ("下载安装轮询 exe=" + $ok)
-        if ($ok) { return [ordered]@{ ok = $true; note = '官方安装包 /S 安装成功' } }
+        if ($ok) {
+            $v = Get-StarDeskVersion (Find-StarDeskExe)
+            Log ("安装完成 version=$v")
+            return [ordered]@{ ok = $true; note = "官方安装包 /S 安装成功（v$v）" }
+        }
+        $exe = Find-StarDeskExe
+        if ($exe) {
+            return [ordered]@{ ok = $true; note = ("已安装但版本偏旧：" + (Get-StarDeskVersion $exe)) }
+        }
         return [ordered]@{ ok = $false; note = '静默安装后找不到 StarDesk.exe' }
     } catch {
         return [ordered]@{ ok = $false; note = ('下载/静默安装失败: ' + $_.Exception.Message) }
     }
 }
 
-function Install-StarDesk {
-    $exe = Find-StarDeskExe
-    if ($exe -and $exe.Count -gt 0) { return [ordered]@{ ok = $true; exe = [string]$exe[0]; note = '已安装，跳过安装' } }
-    if ($SkipInstall)  { return [ordered]@{ ok = $false; exe = ''; note = '未安装，且 -SkipInstall' } }
-    if ($RefreshOnly)  { return [ordered]@{ ok = $false; exe = ''; note = '-RefreshOnly，跳过安装' } }
-    if ($DryRun)       { return [ordered]@{ ok = $false; exe = ''; note = '-DryRun，跳过安装' } }
-
-    $r = Install-StarDeskViaWinget
-    Say ("winget 结果：" + $r.note)
-    $exe = Find-StarDeskExe
-    if (-not ($exe -and $exe.Count -gt 0)) {
-        Say 'winget 未装成，尝试官方直链兜底...'
-        $r2 = Install-StarDeskViaDownload
-        Log ("直链兜底：" + $r2.note)
-        $exe = Find-StarDeskExe
-        if (-not ($exe -and $exe.Count -gt 0)) {
-            return [ordered]@{ ok = $false; exe = ''; note = ($r.note + ' / ' + $r2.note) }
+function Install-StarDeskViaWinget {
+    $winget = Get-Command winget -ErrorAction SilentlyContinue
+    if (-not $winget) { return [ordered]@{ ok = $false; note = 'winget 不可用' } }
+    $wout = Join-Path $env:TEMP ('sd-winget-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.log')
+    Say '通过 winget 安装 StarDesk（兜底，版本偏旧）...'
+    try {
+        $p = Start-Process -FilePath $winget.Source -ArgumentList @(
+            'install', '--id', 'Stardesk.Stardesk', '--exact', '--silent',
+            '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity',
+            '--log', $wout
+        ) -NoNewWindow -PassThru -ErrorAction Stop
+        if (-not $p.WaitForExit(900000)) { try { $p.Kill() } catch { }; return [ordered]@{ ok = $false; note = 'winget 超时' } }
+        Log ("winget exit=$($p.ExitCode) log=$wout")
+        if ($p.ExitCode -eq 0 -or $p.ExitCode -eq -1978335189) {
+            return [ordered]@{ ok = $true; note = "winget 安装成功（exit=$($p.ExitCode)）" }
         }
-        return [ordered]@{ ok = $true; exe = [string]$exe[0]; note = $r2.note }
+        return [ordered]@{ ok = $false; note = "winget 失败（exit=$($p.ExitCode)）" }
+    } catch {
+        return [ordered]@{ ok = $false; note = ('winget 异常: ' + $_.Exception.Message) }
     }
-    return [ordered]@{ ok = $true; exe = [string]$exe[0]; note = $r.note }
 }
 
-function Start-StarDesk([string]$exe) {
+function Install-StarDesk {
+    $exe = Find-StarDeskExe
+    if ($exe -and (Test-StarDeskModern $exe)) {
+        return [ordered]@{ ok = $true; exe = $exe; note = ("已安装 v" + (Get-StarDeskVersion $exe) + "，跳过安装") }
+    }
+    if ($SkipInstall)  { return [ordered]@{ ok = $false; exe = $exe; note = '未安装/版本旧，且 -SkipInstall' } }
+    if ($RefreshOnly)  { return [ordered]@{ ok = $false; exe = $exe; note = '-RefreshOnly，跳过安装' } }
+    if ($DryRun)       { return [ordered]@{ ok = $false; exe = $exe; note = '-DryRun，跳过安装' } }
+
+    $r = Install-StarDeskViaDownload -Url $InstallerUrl
+    Say ("安装结果：" + $r.note)
+    $exe = Find-StarDeskExe
+    if ($exe) { return [ordered]@{ ok = [bool]$r.ok; exe = $exe; note = $r.note } }
+
+    Say '直链安装未成功，尝试 winget 兜底...'
+    $r2 = Install-StarDeskViaWinget
+    Log ("winget 兜底：" + $r2.note)
+    $exe = Find-StarDeskExe
+    if ($exe) { return [ordered]@{ ok = [bool]$r2.ok; exe = $exe; note = ($r.note + ' / ' + $r2.note) } }
+    return [ordered]@{ ok = $false; exe = ''; note = ($r.note + ' / ' + $r2.note) }
+}
+
+# ---------------------------------------------------------------- 在交互会话拉起主程序
+# 为什么必须交互会话：SYSTEM / session 0 下 StarDesk.exe 会立刻退出，
+# 只有交互会话里跑起来才会写 user_info.ini（设备身份）。
+function Get-ConsoleSessionId {
     try {
-        $p = Get-Process -Name 'StarDesk' -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $p) {
-            Say '拉起 StarDesk 主程序（UIA 取码需要窗口）...'
-            Start-Process -FilePath $exe -ErrorAction SilentlyContinue | Out-Null
+        $q = (quser 2>&1 | Out-String)
+        # 优先 console 行
+        foreach ($ln in ($q -split "`r?`n")) {
+            if ($ln -match '\sconsole\s+(\d+)\s') { return [int]$Matches[1] }
         }
-        # 等主窗口出现（有窗口才谈得上 UIA）
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        while ($sw.Elapsed.TotalSeconds -lt $ProbeSeconds) {
-            $p = Get-Process -Name 'StarDesk' -ErrorAction SilentlyContinue |
-                 Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-            if ($p) { Log ("窗口就绪 pid=" + $p.Id + " elapsed=" + [int]$sw.Elapsed.TotalSeconds + "s"); return $p.Id }
-            Start-Sleep -Seconds 2
+        # 退而求其次：任一 Active 会话
+        foreach ($ln in ($q -split "`r?`n")) {
+            if ($ln -match '\s(\d+)\s+Active\s') { return [int]$Matches[1] }
         }
-        Log ("等待窗口超时（${ProbeSeconds}s）")
-        $p = Get-Process -Name 'StarDesk' -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($p) { return $p.Id }
-    } catch { Log ("拉起 StarDesk 异常: " + $_.Exception.Message) }
+    } catch { }
     return 0
 }
 
-# ---------------------------------------------------------------- ① 配置探测
-function Get-StarDeskConfigRoots {
-    $roots = New-Object System.Collections.Generic.List[string]
-    $users = New-Object System.Collections.Generic.List[string]
-    if ($env:USERPROFILE) { $users.Add($env:USERPROFILE) }
-    if ($env:SystemDrive) {
-        $users.Add((Join-Path $env:SystemDrive 'Windows\System32\config\systemprofile'))
-        $users.Add((Join-Path $env:SystemDrive 'Windows\ServiceProfiles\LocalService'))
+function Start-StarDeskInteractive([string]$Exe) {
+    $existing = Get-CimInstance Win32_Process -Filter "Name='StarDesk.exe'" -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+    if ($existing) {
+        Log ("主程序已在运行 pid=$($existing.ProcessId) session=$($existing.SessionId)")
+        return [int]$existing.SessionId
     }
-    foreach ($u in $users) {
-        # ★ -ErrorAction SilentlyContinue 是必须的：SYSTEM 以外的账户探测
-        #   C:\Windows\System32\config\systemprofile 会抛 Access denied，
-        #   在 EAP=Continue 下不中断但会把 GHA 日志刷成红色错误块（2026-12-04 实测）。
-        if (-not $u -or -not (Test-Path -LiteralPath $u -ErrorAction SilentlyContinue)) { continue }
-        $roots.Add((Join-Path $u 'AppData\Roaming\StarDesk'))
-        $roots.Add((Join-Path $u 'AppData\Local\StarDesk'))
-        $roots.Add((Join-Path $u 'AppData\Local\Programs\StarDesk'))
-    }
-    if ($env:PROGRAMDATA) { $roots.Add((Join-Path $env:PROGRAMDATA 'StarDesk')) }
-    return ,@($roots | Where-Object { $_ } | Select-Object -Unique)
-}
+    $sid = Get-ConsoleSessionId
+    Log ("控制台会话 = $sid")
+    if ($sid -le 0) { Warn '找不到交互会话（quser 无 Active）—— 主程序起不来，设备身份可能取不到'; return 0 }
 
-function Read-StarDeskIdentityFromConfig {
-    $roots = Get-StarDeskConfigRoots
-    $idPat   = '(?i)(device[_\s-]?id|设备\s*ID)[^0-9]{0,16}(\d{6,12})'
-    $codePat = '(?i)(verif\w*[_\s-]*code|验证码)[^A-Z0-9]{0,16}([A-Z0-9]{6,12})'
-    $idKey   = '(?i)^(device[_-]?id|deviceid|id|uid)$'
-    $codeKey = '(?i)^(verification[_-]?code|verify[_-]?code|code|password)$'
-    foreach ($r in $roots) {
-        if (-not (Test-Path -LiteralPath $r -ErrorAction SilentlyContinue)) { continue }
-        $files = @()
+    # 优先用 StarDesk 自带的 PsExec（安装目录 bin\PsExec64.exe）
+    $psx = Join-Path $InstallDir 'bin\PsExec64.exe'
+    if (-not (Test-Path $psx)) { $psx = Join-Path $InstallDir '1.0.5.6225\PsExec64.exe' }
+    if (Test-Path $psx) {
         try {
-            $files = @(Get-ChildItem -LiteralPath $r -Recurse -Depth 2 -File -ErrorAction SilentlyContinue |
-                       Where-Object { $_.Length -gt 0 -and $_.Length -le 2MB -and
-                                      $_.Extension -match '^\.(json|ini|toml|conf|cfg|txt)$' })
-        } catch { }
-        foreach ($f in $files) {
-            $raw = ''
-            try { $raw = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8 -ErrorAction Stop } catch { continue }
-            if ([string]::IsNullOrWhiteSpace($raw)) { continue }
-            $dev = ''
-            $code = ''
-            # JSON 优先（结构化最准）
-            # ★ 必须**递归**取值：StarDesk 这类 Electron/Tauri 应用的配置几乎都是
-            #   { "settings": { "deviceId": ... }, "remote": {...} } 的嵌套结构，
-            #   只扫顶层属性会一个都命中不了（2026-12-04 本地实测）。
-            if ($f.Extension -eq '.json') {
-                try {
-                    $o = $raw | ConvertFrom-Json -ErrorAction Stop
-                    $stack = New-Object System.Collections.Generic.Stack[object]
-                    $stack.Push($o)
-                    while ($stack.Count -gt 0 -and (-not $dev -or -not $code)) {
-                        $cur = $stack.Pop()
-                        if ($null -eq $cur) { continue }
-                        if ($cur -is [string] -or $cur -is [ValueType]) { continue }
-                        foreach ($p in @($cur.PSObject.Properties)) {
-                            $v = $p.Value
-                            if ($null -eq $v) { continue }
-                            if ($v -is [string] -or $v -is [ValueType]) {
-                                if (-not $dev  -and $p.Name -match $idKey)   { $dev  = [string]$v }
-                                if (-not $code -and $p.Name -match $codeKey) { $code = [string]$v }
-                            } else { $stack.Push($v) }
-                        }
-                    }
-                } catch { }
-            }
-            # 正则兜底（ini/toml/或 JSON 解析失败）
-            if (-not $dev)  { $m = [regex]::Match($raw, $idPat);   if ($m.Success) { $dev  = $m.Groups[2].Value } }
-            if (-not $code) { $m = [regex]::Match($raw, $codePat); if ($m.Success) { $code = $m.Groups[2].Value } }
-            if ($dev -or $code) {
-                Log ("配置命中: $($f.FullName) deviceId=$dev code=$code")
-                return [ordered]@{ deviceId = $dev; code = $code; path = $f.FullName; source = 'config' }
-            }
-        }
+            Say ("在 session $sid 拉起 StarDesk（PsExec）...")
+            & $psx -accepteula -nobanner -i $sid -d -w (Split-Path $Exe -Parent) $Exe 2>&1 | Out-Null
+        } catch { Log ("PsExec 异常: " + $_.Exception.Message) }
+    } else {
+        # 没有 PsExec 就退化为普通 Start-Process（在 SYSTEM 下多半会立刻退出）
+        try { Start-Process -FilePath $Exe -ErrorAction SilentlyContinue | Out-Null } catch { }
     }
-    return $null
+    Start-Sleep -Seconds 5
+    return $sid
 }
 
-# ---------------------------------------------------------------- ② 剪贴板探测（官方「复制」按钮）
-function Read-ClipboardText {
+# ---------------------------------------------------------------- ① 读设备身份（ini）
+function Get-StarDeskIniPaths {
+    $paths = New-Object System.Collections.Generic.List[string]
+    foreach ($r in @($env:PROGRAMDATA, 'C:\ProgramData')) {
+        if ($r) { $paths.Add((Join-Path $r 'StarDesk')) }
+    }
+    # 兼容其它账户布局（主程序可能被以别的用户身份拉起过）
+    foreach ($u in @($env:USERPROFILE,
+                     "$env:SystemDrive\Windows\system32\config\systemprofile",
+                     "$env:SystemDrive\Windows\ServiceProfiles\LocalService")) {
+        if (-not $u -or -not (Test-Path -LiteralPath $u -ErrorAction SilentlyContinue)) { continue }
+        $paths.Add((Join-Path $u 'AppData\Roaming\StarDesk'))
+        $paths.Add((Join-Path $u 'AppData\Local\StarDesk'))
+    }
+    return ,@($paths | Where-Object { $_ } | Select-Object -Unique)
+}
+
+function Read-IniValue([string]$File, [string]$Key) {
+    if (-not (Test-Path -LiteralPath $File)) { return '' }
     try {
-        $t = Get-Clipboard -Raw -ErrorAction Stop
-        if ($null -ne $t -and $t.Trim().Length -gt 0) { return [string]$t }
-    } catch { }
-    try {
-        Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
-        return [string][System.Windows.Forms.Clipboard]::GetText()
+        foreach ($ln in (Get-Content -LiteralPath $File -Encoding UTF8 -ErrorAction Stop)) {
+            $s = ([string]$ln).Trim()
+            if (-not $s -or $s.StartsWith(';') -or $s.StartsWith('#') -or $s.StartsWith('[')) { continue }
+            $i = $s.IndexOf('=')
+            if ($i -le 0) { continue }
+            if ($s.Substring(0, $i).Trim() -eq $Key) { return $s.Substring($i + 1).Trim().Trim('"') }
+        }
     } catch { }
     return ''
 }
-function Get-DescendantByCondition($root, $cond) {
-    try { return @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) } catch { return @() }
-}
-function Invoke-StarDeskCopyProbe([int]$procId) {
-    if ($procId -le 0) { return $null }
-    try { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction SilentlyContinue } catch { return $null }
-    try {
-        $root = [System.Windows.Automation.AutomationElement]::RootElement
-        $pc = New-Object System.Windows.Automation.PropertyCondition(
-                  [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $procId)
-        $wins = @($root.FindAll([System.Windows.Automation.TreeScope]::Children, $pc))
-        if ($wins.Count -eq 0) { Log '剪贴板探测：没找到 StarDesk 顶层窗口'; return $null }
-        $btnCond = New-Object System.Windows.Automation.PropertyCondition(
-                       [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                       [System.Windows.Automation.ControlType]::Button)
-        $btns = @()
-        foreach ($w in $wins) { $btns += Get-DescendantByCondition $w $btnCond }
-        Log ("剪贴板探测：窗口 $($wins.Count) 个，按钮 $($btns.Count) 个")
-        $hits = @()
-        foreach ($b in $btns) {
-            $n = ([string]$b.Current.Name) + ' ' + ([string]$b.Current.AutomationId)
-            if ($n -match '(?i)复制|分享|copy|share|剪贴') { $hits += $b }
+
+function Get-StarDeskIdentityFromIni {
+    $dev = ''
+    $uuid = ''
+    $hit = ''
+    foreach ($d in (Get-StarDeskIniPaths)) {
+        if (-not (Test-Path -LiteralPath $d -ErrorAction SilentlyContinue)) { continue }
+        $ui = Join-Path $d 'user_info.ini'
+        $cf = Join-Path $d 'config.ini'
+        if (-not $dev -and (Test-Path $ui)) {
+            $v = Read-IniValue $ui 'deviceId'
+            if ($v) { $dev = $v; $hit = $ui }
         }
-        Log ("剪贴板探测：命中复制类按钮 " + $hits.Count + " 个")
-        foreach ($b in $hits) {
-            try {
-                $before = Read-ClipboardText
-                $ip = $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-                $ip.Invoke()
-                Start-Sleep -Milliseconds 800
-                $txt = Read-ClipboardText
-                if ([string]::IsNullOrWhiteSpace($txt) -or $txt -eq $before) { continue }
-                Log ("剪贴板内容: " + ($txt -replace "`r?`n", ' | '))
-                $m = [regex]::Match($txt, '(?is)device\s*id\s*[:：]?\s*(\d{6,12}).{0,120}?(?:verification|verify)\s*code\s*[:：]?\s*([A-Z0-9]{6,12})')
-                if (-not $m.Success) {
-                    $m = [regex]::Match($txt, '(?is)设备\s*ID\s*[:：]?\s*(\d{6,12}).{0,120}?验证码\s*[:：]?\s*([A-Z0-9]{6,12})')
-                }
-                if ($m.Success) {
-                    return [ordered]@{ deviceId = $m.Groups[1].Value; code = $m.Groups[2].Value; path = 'clipboard'; source = 'clipboard' }
-                }
-                # 只抠到一半也算（ID 单独出现）
-                $mid = [regex]::Match($txt, '(?i)(?:device\s*id|设备\s*ID)\s*[:：]?\s*(\d{6,12})')
-                $mcd = [regex]::Match($txt, '(?i)(?:verification|verify)\s*code\s*[:：]?\s*([A-Z0-9]{6,12})|验证码\s*[:：]?\s*([A-Z0-9]{6,12})')
-                if ($mid.Success -or $mcd.Success) {
-                    return [ordered]@{
-                        deviceId = $(if ($mid.Success) { $mid.Groups[1].Value } else { '' })
-                        code     = $(if ($mcd.Success) { if ($mcd.Groups[1].Value) { $mcd.Groups[1].Value } else { $mcd.Groups[2].Value } } else { '' })
-                        path     = 'clipboard'
-                        source   = 'clipboard'
-                    }
-                }
-            } catch { Log ("Invoke 复制按钮失败: " + $_.Exception.Message) }
+        if (-not $uuid -and (Test-Path $cf)) {
+            $v = Read-IniValue $cf 'uuid'
+            if ($v) { $uuid = $v; if (-not $hit) { $hit = $cf } }
         }
-    } catch { Log ("剪贴板探测异常: " + $_.Exception.Message) }
+    }
+    if ($dev -or $uuid) {
+        Log ("ini 命中: deviceId=$dev uuid=$uuid path=$hit")
+        return [ordered]@{ deviceId = $dev; uuid = $uuid; path = $hit; source = 'ini' }
+    }
     return $null
 }
 
-# ---------------------------------------------------------------- ③ UIA 控件树探测
-function Read-StarDeskIdentityFromUia([int]$procId) {
-    if ($procId -le 0) { return $null }
-    try { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction SilentlyContinue } catch { return $null }
+# ---------------------------------------------------------------- ② CLI 兜底
+function Get-StarDeskIdentityFromCli([string]$Exe) {
+    $cli = Join-Path (Split-Path $Exe -Parent) 'stardeskmgr.exe'
+    if (-not (Test-Path -LiteralPath $cli)) { return $null }
     try {
-        $root = [System.Windows.Automation.AutomationElement]::RootElement
-        $pc = New-Object System.Windows.Automation.PropertyCondition(
-                  [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $procId)
-        $wins = @($root.FindAll([System.Windows.Automation.TreeScope]::Children, $pc))
-        if ($wins.Count -eq 0) { return $null }
-
-        $all = @()
-        foreach ($w in $wins) {
-            try { $all += @($w.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-                                       [System.Windows.Automation.Condition]::TrueCondition)) } catch { }
-        }
-        Log ("UIA 探测：控件 " + $all.Count + " 个")
-
-        # 收集所有可读文本（Name / Value），带上序号，后面按「标签 → 下一个值」抠
-        $texts = New-Object System.Collections.Generic.List[object]
-        foreach ($e in $all) {
-            $name = ''
-            try { $name = [string]$e.Current.Name } catch { }
-            $val = ''
-            try {
-                $vp = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-                if ($vp) { $val = [string]$vp.Current.Value }
-            } catch { }
-            $t = if ($name) { $name } else { $val }
-            if ([string]::IsNullOrWhiteSpace($t)) { continue }
-            $texts.Add([pscustomobject]@{ text = $t.Trim(); value = $val })
-        }
-
-        $dev = ''
-        $code = ''
-        for ($i = 0; $i -lt $texts.Count; $i++) {
-            $t = $texts[$i].text
-            if (-not $dev -and $t -match '(?i)(device\s*id|设备\s*ID)') {
-                # 同格带值：「设备 ID：123456789」
-                $m = [regex]::Match($t, '(\d{6,12})')
-                if ($m.Success) { $dev = $m.Groups[1].Value }
-                elseif ($i + 1 -lt $texts.Count) {
-                    $m2 = [regex]::Match($texts[$i + 1].text, '^(\d{6,12})$')
-                    if ($m2.Success) { $dev = $m2.Groups[1].Value }
-                }
-            }
-            if (-not $code -and $t -match '(?i)(verification\s*code|verify\s*code|验证码)') {
-                $m = [regex]::Match($t, '([A-Z0-9]{6,12})')
-                if ($m.Success -and $m.Groups[1].Value -notmatch '(?i)^(CODE|VERIFY)$') { $code = $m.Groups[1].Value }
-                elseif ($i + 1 -lt $texts.Count) {
-                    $m2 = [regex]::Match($texts[$i + 1].text, '^([A-Z0-9]{6,12})$')
-                    if ($m2.Success) { $code = $m2.Groups[1].Value }
-                }
+        $r = & $cli --list-devices 2>&1 | Out-String
+        Log ("stardeskmgr --list-devices exit=$LASTEXITCODE out=" + ($r -replace "`r?`n", ' | '))
+        if ($LASTEXITCODE -eq 0 -and $r.Trim()) {
+            # 输出形如：name  device_id  online —— 抠 8~24 位字母数字
+            $m = [regex]::Match($r, '(?m)^\s*\S.*?\s+([A-Za-z0-9]{8,24})\s+\S')
+            if ($m.Success) {
+                return [ordered]@{ deviceId = $m.Groups[1].Value; uuid = ''; path = $cli; source = 'cli' }
             }
         }
-        # 全文本再来一次「ID 在前、码在后」的宽松匹配
-        if (-not $dev -or -not $code) {
-            $joined = ($texts | ForEach-Object { $_.text }) -join ' '
-            if (-not $dev) {
-                $m = [regex]::Match($joined, '(?i)(?:device\s*id|设备\s*ID)[^0-9]{0,16}(\d{6,12})')
-                if ($m.Success) { $dev = $m.Groups[1].Value }
-            }
-            if (-not $code) {
-                $m = [regex]::Match($joined, '(?i)(?:verification\s*code|verify\s*code|验证码)[^A-Z0-9]{0,16}([A-Z0-9]{6,12})')
-                if ($m.Success) { $code = $m.Groups[1].Value }
-            }
-        }
-        if ($dev -or $code) {
-            return [ordered]@{ deviceId = $dev; code = $code; path = 'uia'; source = 'uia' }
-        }
-    } catch { Log ("UIA 探测异常: " + $_.Exception.Message) }
+    } catch { Log ("CLI 异常: " + $_.Exception.Message) }
     return $null
 }
 
 # ---------------------------------------------------------------- 三级串联
-function Get-StarDeskIdentity([int]$procId) {
-    if ($NoSetCode) { return [ordered]@{ deviceId = ''; code = ''; path = ''; source = 'skipped' } }
+function Get-StarDeskIdentity([string]$Exe) {
+    if ($NoSetCode) { return [ordered]@{ deviceId = ''; uuid = ''; path = ''; source = 'skipped' } }
 
-    $r = Read-StarDeskIdentityFromConfig
-    if ($r -and $r.deviceId -and $r.code) { Say ("取码成功（配置）: " + $r.path); return $r }
-
-    $r2 = Invoke-StarDeskCopyProbe -procId $procId
-    if ($r2 -and $r2.deviceId -and $r2.code) { Say '取码成功（剪贴板）'; return $r2 }
-
-    $r3 = Read-StarDeskIdentityFromUia -procId $procId
-    if ($r3 -and $r3.deviceId -and $r3.code) { Say '取码成功（UIA 控件树）'; return $r3 }
-
-    # 部分成功的合并（ID 和码可能来自不同级）
-    $dev  = ''
-    $code = ''
-    $src  = 'none'
-    $path = ''
-    foreach ($cand in @($r, $r2, $r3)) {
-        if (-not $cand) { continue }
-        if (-not $dev  -and $cand.deviceId) { $dev  = $cand.deviceId; $src = $cand.source; $path = $cand.path }
-        if (-not $code -and $cand.code)     { $code = $cand.code;     if ($src -eq 'none') { $src = $cand.source; $path = $cand.path } }
+    # 等主程序写出 user_info.ini（它刚被拉起时可能还没落盘）
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $ProbeSeconds) {
+        $r = Get-StarDeskIdentityFromIni
+        if ($r -and $r.deviceId) { Say ("取设备 ID 成功（ini）: " + $r.path); return $r }
+        Start-Sleep -Seconds 3
     }
-    if (-not $dev -and -not $code) { $src = 'none' }
-    return [ordered]@{ deviceId = $dev; code = $code; path = $path; source = $src }
+    $r = Get-StarDeskIdentityFromIni
+    if ($r) { Say ("取设备身份（仅 uuid）: " + $r.path); return $r }
+
+    if ($Exe) {
+        $r2 = Get-StarDeskIdentityFromCli $Exe
+        if ($r2 -and $r2.deviceId) { Say '取设备 ID 成功（CLI）'; return $r2 }
+    }
+    return [ordered]@{ deviceId = ''; uuid = ''; path = ''; source = 'none' }
 }
 
 # ---------------------------------------------------------------- 主流程
@@ -516,20 +387,20 @@ $machineLabel = if ($machineOverride) { $machineOverride } else { "$rdpUser ($($
 $install = Install-StarDesk
 $exe = [string]$install.exe
 $deviceId = ''
-$verifyCode = ''
+$uuid = ''
 $codeSource = 'none'
 $configPath = ''
-$procId = 0
 $version = ''
+$sessionId = 0
 
 if ($exe) {
-    try { $version = [string](Get-Item -LiteralPath $exe).VersionInfo.FileVersion } catch { }
+    $version = Get-StarDeskVersion $exe
     Log ("installPath=$exe version=$version")
     if (-not $DryRun) {
-        $procId = Start-StarDesk -exe $exe
-        $ident  = Get-StarDeskIdentity -procId $procId
+        $sessionId = Start-StarDeskInteractive -Exe $exe
+        $ident  = Get-StarDeskIdentity -Exe $exe
         $deviceId   = [string]$ident.deviceId
-        $verifyCode = [string]$ident.code
+        $uuid       = [string]$ident.uuid
         $codeSource = [string]$ident.source
         $configPath = [string]$ident.path
     }
@@ -537,9 +408,10 @@ if ($exe) {
     Warn ("StarDesk 不可用: " + $install.note)
 }
 
-$state = if ($exe -and $deviceId -and $verifyCode) { 'OK' }
-         elseif ($exe -and $deviceId)             { 'PARTIAL' }
-         else                                     { 'FAIL' }
+# 设备 ID 有了就算 OK（StarDesk 没有固定密码，验证码要人工看）
+$state = if ($exe -and $deviceId) { 'OK' }
+         elseif ($exe)           { 'PARTIAL' }
+         else                    { 'FAIL' }
 
 # ---------------------------------------------------------------- 打印
 Write-Host ""
@@ -548,18 +420,19 @@ Write-Host "  StarDesk 远程控制连接信息" -ForegroundColor Cyan
 Write-Host "  账户       : $rdpUser（StarDesk 连的是控制台会话）" -ForegroundColor Cyan
 Write-Host "  机器       : $machineLabel" -ForegroundColor Cyan
 if ($mi.ip) { Write-Host "  Tailscale  : $($mi.ip)" -ForegroundColor DarkGray }
-Write-Host "  设备 ID    : $(if ($deviceId)   { $deviceId }   else { '(未取到)' })" -ForegroundColor Yellow
-Write-Host "  验证码     : $(if ($verifyCode) { $verifyCode } else { '(未取到，请到机器上打开 StarDesk 查看)' })" -ForegroundColor Yellow
+Write-Host "  设备 ID    : $(if ($deviceId) { $deviceId } else { '(未取到)' })" -ForegroundColor Yellow
+Write-Host "  >> 怎么用：主控端装 StarDesk → 远程支持 → 输入上面的设备 ID" -ForegroundColor Magenta
+Write-Host "  >> 验证码：StarDesk 没有固定密码，会话级验证码需在机器上打开 StarDesk 查看" -ForegroundColor DarkGray
 Write-Host "  取码来源   : $codeSource $(if ($configPath) { "（$configPath）" })" -ForegroundColor DarkGray
-Write-Host "  >> 怎么用：主控端装 StarDesk → 远程支持 → 输入「设备 ID + 验证码」" -ForegroundColor Magenta
-Write-Host "  >> 注意：验证码是会话级的，重启/刷新 StarDesk 后会变，连不上就回机器重看" -ForegroundColor DarkGray
+if ($uuid) { Write-Host "  uuid       : $uuid" -ForegroundColor DarkGray }
 Write-Host "  版本       : $version" -ForegroundColor DarkGray
+Write-Host "  会话       : $sessionId" -ForegroundColor DarkGray
 Write-Host "  安装       : $($install.note)"
 Write-Host "  状态       : $state" -ForegroundColor $(if ($state -eq 'OK') { 'Green' } elseif ($state -eq 'PARTIAL') { 'Yellow' } else { 'Red' })
 Write-Host "==========================================" -ForegroundColor Green
 Write-Host ""
 
-Log ("state=$state account=$rdpUser machine=$machineLabel deviceId=$deviceId code=$verifyCode codeSource=$codeSource version=$version install=$($install.note)")
+Log ("state=$state account=$rdpUser machine=$machineLabel deviceId=$deviceId uuid=$uuid codeSource=$codeSource version=$version session=$sessionId install=$($install.note)")
 Write-Status ([ordered]@{
     state            = $state
     account          = $rdpUser
@@ -568,10 +441,12 @@ Write-Status ([ordered]@{
     machineIp        = $mi.ip
     machineSource    = $mi.source
     deviceId         = $deviceId
-    verificationCode = $verifyCode
+    uuid             = $uuid
+    verificationCode = ''
     codeSource       = $codeSource
     configPath       = $configPath
     version          = $version
+    sessionId        = $sessionId
     installOk        = [bool]$install.ok
     installNote      = $install.note
     installPath      = $exe
@@ -582,28 +457,29 @@ Set-GhEnv "STARDESK_ACCOUNT=$rdpUser"
 if ($machineLabel) { Set-GhEnv "STARDESK_MACHINE=$machineLabel" }
 if ($mi.ip)        { Set-GhEnv "STARDESK_TS_IP=$($mi.ip)" }
 if ($deviceId)     { Set-GhEnv "STARDESK_DEVICE=$deviceId" }
-if ($verifyCode)   { Set-GhEnv "STARDESK_CODE=$verifyCode" }
+if ($uuid)         { Set-GhEnv "STARDESK_UUID=$uuid" }
 Set-GhEnv "STARDESK_CODE_SOURCE=$codeSource"
 
 # ---------------------------------------------------------------- 桌面 / 状态目录文本
 try {
     $infoLines = @(
-        "StarDesk 远程控制连接信息（设备 ID + 验证码）"
+        "StarDesk 远程控制连接信息（设备 ID）"
         ""
         "  账户      : $rdpUser"
         "  机器      : $machineLabel"
-        "  设备 ID   : $(if ($deviceId)   { $deviceId }   else { '(未取到)' })"
-        "  验证码    : $(if ($verifyCode) { $verifyCode } else { '(未取到，请打开 StarDesk → 远程支持 查看)' })"
+        "  设备 ID   : $(if ($deviceId) { $deviceId } else { '(未取到)' })"
         ""
-        "怎么连：主控端装 StarDesk → 远程支持 → 输入上面的「设备 ID + 验证码」。"
-        "注意：验证码是会话级的，重启或刷新 StarDesk 后会变，连不上就回机器重看。"
+        "怎么连：主控端装 StarDesk → 远程支持 → 输入上面的「设备 ID」。"
+        "验证码：StarDesk 没有固定密码；会话级验证码请在机器上打开 StarDesk 查看。"
         ""
         "  ── 以下为排查信息，连接不需要 ──"
         "  运行器名 : $env:COMPUTERNAME（云机每次开机都变，别记它）"
         "  Tailscale: $($mi.ip)"
         "  取码来源 : $codeSource"
         "  配置文件 : $configPath"
+        "  uuid     : $uuid"
         "  版本     : $version"
+        "  会话     : $sessionId"
         "  状态     : $state"
         "  安装     : $($install.note)"
         ""
@@ -635,11 +511,10 @@ else {
         ''
         "  机器      : $machineLabel"
         "  Tailscale : $($mi.ip)"
-        "  设备 ID   : $(if ($deviceId)   { $deviceId }   else { '(未取到)' })"
-        "  验证码    : $(if ($verifyCode) { $verifyCode } else { '(未取到，请到机器上打开 StarDesk 查看)' })"
+        "  设备 ID   : $(if ($deviceId) { $deviceId } else { '(未取到)' })"
         ''
-        '怎么连：装 StarDesk 客户端 → 远程支持 → 输入「设备 ID + 验证码」。'
-        '注意：验证码是会话级的，重启 StarDesk 后会变。'
+        '怎么连：装 StarDesk 客户端 → 远程支持 → 输入「设备 ID」。'
+        '验证码：StarDesk 没有固定密码，会话级验证码需在机器上打开 StarDesk 查看。'
         ''
         '-- 由 GitHub Actions 自动发送'
     )
@@ -650,7 +525,7 @@ else {
         try {
             & $mailScript -Subject "CloudRDP 备用通道信息" -BodyText $body -MailTo $MailTo -LogPath $LogPath
         } catch { Warn "邮件发送异常：$($_.Exception.Message)" }
-    } else { Warn "找不到 send-mail.ps1，跳过发信" }
+    } else { Warn '找不到 send-mail.ps1，跳过发信' }
 }
 
 Write-Host "EXIT=0"
