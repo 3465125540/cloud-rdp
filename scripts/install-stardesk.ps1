@@ -652,9 +652,28 @@ if ($exe) {
     if (-not $DryRun) {
         # ★ 启动主程序**之前**先还原上次备份的登录态 —— 主程序一跑起来 Cookies 就被独占，
         #   那时再还原必然失败（robocopy rc>=8）。
-        if (Test-Path -LiteralPath $loginDir -ErrorAction SilentlyContinue) {
+        # ★★ 登录态还原：两条来源，优先用「本机导出的包」（含 token，能免验证码自动登录）
+        #   必须在 Start-StarDeskInteractive **之前** —— 主程序一跑，ini 与 Cookies 都被独占。
+        $loginZip = Join-Path $stateDir 'stardesk-login.zip'
+        $restoredBy = ''
+        if (Test-Path -LiteralPath $loginZip) {
+            $rst = Join-Path $PSScriptRoot 'restore-stardesk-login.ps1'
+            if (Test-Path -LiteralPath $rst) {
+                try {
+                    & $rst -Zip $loginZip -SysDir $sysDir -Quiet
+                    if ($LASTEXITCODE -eq 0) {
+                        $restoredBy = 'zip'
+                        Say '登录态已从 stardesk-login.zip 还原（token 有效 → 主程序将自动登录）'
+                    } else {
+                        Say ("登录态包还原失败（rc=$LASTEXITCODE），回退到目录方式")
+                    }
+                } catch { Say ('还原包异常: ' + $_.Exception.Message) }
+            }
+        }
+        if (-not $restoredBy -and (Test-Path -LiteralPath $loginDir -ErrorAction SilentlyContinue)) {
             $rs = Restore-StarDeskLoginState -Src $loginDir
-            Say ("登录态还原：" + $(if ($rs.ok) { 'OK' } else { '跳过' }) + "（$($rs.note)）")
+            if ($rs.ok) { $restoredBy = 'dir' }
+            Say ("登录态还原（目录）：" + $(if ($rs.ok) { 'OK' } else { '跳过' }) + "（$($rs.note)）")
         }
 
         $sessionId = Start-StarDeskInteractive -Exe $exe
@@ -679,6 +698,20 @@ if ($exe) {
         # ★ 登录态：检测 + 有就备份（下次开机还原 → 不用重新验证）
         Start-Sleep -Seconds 8
         $loginState = Get-StarDeskLoginState
+        # token 比 Cookies 更可靠：主程序读 user_info.ini 的 token 自动登录
+        $hasToken = $false
+        try {
+            $uiNow = Join-Path (Join-Path $env:ProgramData 'StarDesk') 'user_info.ini'
+            if (Test-Path -LiteralPath $uiNow) {
+                foreach ($ln in (Get-Content -LiteralPath $uiNow -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+                    if ($ln -match '^token=\S') { $hasToken = $true; break }
+                }
+            }
+        } catch { }
+        if ($hasToken -and -not $loginState.signed) {
+            $loginState.signed = $true
+            $loginState.note = '已登录（user_info.ini 含 token）'
+        }
         Say ("登录态：" + $(if ($loginState.signed) { '已登录' } else { '未登录' }) + "（$($loginState.note)）")
         if ($loginState.signed) {
             $loginBackup = Backup-StarDeskLoginState -Dest $loginDir

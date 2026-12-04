@@ -3201,6 +3201,30 @@ def main():
           "save-stardesk-login.ps1" in _sd and "-Watch" in _sd
           and "已启动登录态监听" in _sd)
 
+    # ★ 登录态跨机迁移（2026-12-04 实测：token 跨机有效，DPAPI 密文无效）
+    #   本机登录 → 导出 token → 云机还原 → 主程序 is_login_success:1 自动登录
+    _ex = _os.path.join(repo_dir, "scripts", "export-stardesk-login.ps1")
+    _rs = _os.path.join(repo_dir, "scripts", "restore-stardesk-login.ps1")
+    check("T607 ★ 新增 export-stardesk-login.ps1（本机登录后导出 token 包）",
+          _os.path.exists(_ex))
+    _ext = open(_ex, encoding="utf-8-sig").read() if _os.path.exists(_ex) else ""
+    check("T608 ★ 导出脚本读 user_info.ini 的 token（不是找 Cookies —— 本机根本没生成）",
+          "token=" in _ext and "user_info.ini" in _ext
+          and "remote_assist_code.ini" in _ext and "数字设备ID" in _ext)
+    check("T609 ★ 新增 restore-stardesk-login.ps1（停进程 → 覆盖 → 校验 token）",
+          _os.path.exists(_rs))
+    _rst = open(_rs, encoding="utf-8-sig").read() if _os.path.exists(_rs) else ""
+    check("T610 ★ 还原脚本必须先停进程（运行中 ini 被独占，robocopy 必 rc>=8）",
+          "Kill()" in _rst and "msedgewebview2" in _rst
+          and _rst.index("Kill()") < _rst.index("robocopy $src1"))
+    check("T611 ★ 还原脚本会校验 token，没有就 exit 2（不能假装成功）",
+          "没有 token" in _rst and "exit 2" in _rst)
+    check("T612 ★ 0c1 优先用 stardesk-login.zip 还原，且在主程序启动之前",
+          "stardesk-login.zip" in _sd and "restore-stardesk-login.ps1" in _sd
+          and _sd.index("restore-stardesk-login.ps1") < _sd.index("$sessionId = Start-StarDeskInteractive"))
+    check("T613 ★ 0c1 判定登录态时同时认 token（Cookies 可能不存在，token 才是真相）",
+          "hasToken" in _sd and "user_info.ini 含 token" in _sd)
+
     # ★ BOM 铁律（2026-12-04 真机事故）：0c1 是用 **powershell.exe（5.1）** 跑脚本的。
     #   Windows PowerShell 5.1 读**无 BOM 的 UTF-8** .ps1 会按系统 ANSI（中文机=GBK）解码，
     #   中文注释变 `閫氳繃` 这类乱码 → 引号/括号被吞 → 语法错误 → 脚本静默退出。
