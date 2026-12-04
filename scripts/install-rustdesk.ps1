@@ -188,7 +188,13 @@ function Invoke-RustDeskCliAsSystem {
     try {
         $who = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
         if ($who -eq 'NT AUTHORITY\SYSTEM' -or $who -eq 'NT AUTHORITY\LOCAL SERVICE') {
-            $r = (& $Exe @CliArgs 2>&1 | Out-String).Trim()
+            # ★ 不用 & 等待：CLI 万一挂起脚本就死。Start-Process + WaitForExit 超时 Kill。
+            $cliOut = Join-Path $env:TEMP ("rd-cli-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + ".out")
+            try {
+                $cp = Start-Process -FilePath $Exe -ArgumentList $CliArgs -NoNewWindow -RedirectStandardOutput $cliOut -RedirectStandardError ($cliOut + '.err') -PassThru -ErrorAction Stop
+                if (-not $cp.WaitForExit($TimeoutSec * 1000)) { try { $cp.Kill() } catch { } }
+            } catch { }
+            $r = ((Get-Content -LiteralPath $cliOut -Raw -ErrorAction SilentlyContinue) | Out-String).Trim()
             Log ("CLI(SYSTEM direct) " + ($CliArgs -join ' ') + " => " + ($r -replace "`r?`n", ' | '))
             return $r
         }
@@ -214,9 +220,10 @@ function Invoke-RustDeskCliAsSystem {
         $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
         Register-ScheduledTask -TaskName $tn -Action $action -Principal $principal -Force -ErrorAction Stop | Out-Null
         Start-ScheduledTask -TaskName $tn -ErrorAction Stop
+        # ★ 等待条件是 EXIT= 完成标记（*> 重定向一启动就建空文件，只判 Test-Path 会提前放行）
         for ($i = 0; $i -lt $TimeoutSec; $i++) {
             Start-Sleep -Seconds 1
-            if (Test-Path -LiteralPath $outF) { Start-Sleep -Seconds 1; break }
+            if ((Test-Path -LiteralPath $outF) -and (Select-String -LiteralPath $outF -Pattern '^EXIT=' -Quiet)) { Start-Sleep -Seconds 1; break }
         }
         Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $outF) {
@@ -272,7 +279,18 @@ function Install-RustDesk {
 
     $exe = Find-RustDeskExe
     if (-not $exe) { return [ordered]@{ ok = $false; exe = ''; note = '静默安装后找不到 rustdesk.exe' } }
-    try { & $exe --install-service 2>&1 | Out-Null } catch { }
+    # ★ 不用 & 等待：SYSTEM 下 --install-service 装完服务后主进程不退出（Spawn new window），
+    #   & 会无限挂起（2026-12-04 真机：服务已 RUNNING、脚本仍卡死在这一行）。
+    #   改 Start-Process + 轮询服务注册，120s 超时直接 Kill（服务装完即达标，进程无所谓）。
+    try {
+        Start-Process -FilePath $exe -ArgumentList '--install-service' -ErrorAction SilentlyContinue | Out-Null
+        for ($k2 = 0; $k2 -lt 24; $k2++) {
+            Start-Sleep -Seconds 5
+            $sv = (sc.exe query RustDesk 2>&1 | Out-String)
+            if ($sv -match 'RUNNING' -or $sv -match '4  ') { break }
+        }
+        Get-Process -Name 'rustdesk' -ErrorAction SilentlyContinue | ForEach-Object { $_.Kill() }
+    } catch { }
     Start-Sleep -Seconds 3
     return [ordered]@{ ok = $true; exe = $exe; note = ('已安装 ' + $asset.name) }
 }
@@ -359,7 +377,12 @@ $version = ''
 $cliNote = ''
 
 if ($exe) {
-    try { $version = (& $exe --version 2>$null | Out-String).Trim() } catch { }
+    try {
+        $vOut = Join-Path $env:TEMP ('rd-ver-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.out')
+        $vp = Start-Process -FilePath $exe -ArgumentList '--version' -NoNewWindow -RedirectStandardOutput $vOut -PassThru -ErrorAction SilentlyContinue
+        if ($vp -and -not $vp.WaitForExit(15000)) { try { $vp.Kill() } catch { } }
+        $version = ((Get-Content -LiteralPath $vOut -Raw -ErrorAction SilentlyContinue) | Out-String).Trim()
+    } catch { }
     $svcOk = Ensure-RustDeskService
     Log ("service running=" + $svcOk + " version=" + $version)
 
