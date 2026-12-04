@@ -3162,6 +3162,30 @@ def main():
     check("T592 ★ fail-soft：脚本永远 exit 0 + 默认不发信（0e 合并）",
           _sd.rstrip().endswith("exit 0") and "-not $Mail" in _sd)
 
+    # ★ 登录态持久化（2026-12-04 用户要求「登录后保存好 cookie，不要每次都重新验证」）
+    #   云机每次开机都是全新 VM → 不持久化就永远要重新登录。
+    #   StarDesk 登录态在 WebView2 的 Cookies 里（用户级 AppData\Local\StarDesk\EBWebView）。
+    check("T600 ★ 登录态：检测 WebView2 Cookies（EBWebView）+ 备份/还原函数齐备",
+          "function Get-StarDeskWebViewDirs" in _sd
+          and "function Get-StarDeskLoginState" in _sd
+          and "function Backup-StarDeskLoginState" in _sd
+          and "function Restore-StarDeskLoginState" in _sd
+          and "EBWebView" in _sd and "Network\\Cookies" in _sd)
+    check("T601 ★ 还原必须在主程序启动**之前**（主程序跑起来后 Cookies 被独占，robocopy 必失败）",
+          _sd.index("Restore-StarDeskLoginState -Src $loginDir")
+          < _sd.index("$sessionId = Start-StarDeskInteractive"))
+    check("T602 ★ 登录态字段进状态 JSON：signedIn / loginCookies / loginBackedUp / loginDir",
+          "signedIn" in _sd and "loginCookies" in _sd
+          and "loginBackedUp" in _sd and "loginDir" in _sd)
+    _snap = ""
+    try:
+        _snap = open(_os.path.join(repo_dir, "scripts", "snapshot-config.json"),
+                     encoding="utf-8-sig").read()
+    except Exception:
+        pass
+    check("T603 ★ 快照清单收录 C:\\ProgramData\\StarDesk（不收录 = 每次开机都是全新设备）",
+          "ProgramData\\\\StarDesk" in _snap or "ProgramData\\StarDesk" in _snap)
+
     # ★ BOM 铁律（2026-12-04 真机事故）：0c1 是用 **powershell.exe（5.1）** 跑脚本的。
     #   Windows PowerShell 5.1 读**无 BOM 的 UTF-8** .ps1 会按系统 ANSI（中文机=GBK）解码，
     #   中文注释变 `閫氳繃` 这类乱码 → 引号/括号被吞 → 语法错误 → 脚本静默退出。

@@ -307,6 +307,112 @@ function Start-StarDeskInteractive([string]$Exe) {
     return $sid
 }
 
+# ---------------------------------------------------------------- 登录态持久化
+# ★ 为什么必须做（2026-12-04 实测结论）：
+#   1. 云机每次开机都是**全新 VM** —— 不持久化 = 每次都是新设备、每次都要重新登录。
+#   2. StarDesk 的登录态走 **WebView2**（用户级 AppData\Local\StarDesk\EBWebView\...\Network\Cookies）。
+#      实测：无头环境（无真实显示器）下 WebView2 根本起不来 → 云机上从来没有 Cookies 目录。
+#   3. 所以「登录一次、以后不用再验」的唯一可行路径是：
+#        登录成功 → 把 WebView2 用户数据目录打包 → 传到 139 云盘
+#        下次开机 → 先拉回来 → 主程序启动时自动带上 cookie
+#   本函数负责「检测 / 备份 / 还原」，真正的上传下载交给 sync-up/sync-down（同一套 139 通道）。
+function Get-StarDeskWebViewDirs {
+    $dirs = New-Object System.Collections.Generic.List[string]
+    foreach ($u in @($env:LOCALAPPDATA,
+                     "$env:SystemDrive\Users\$rdpUser\AppData\Local",
+                     "$env:SystemDrive\Windows\system32\config\systemprofile\AppData\Local",
+                     "$env:SystemDrive\Windows\ServiceProfiles\LocalService\AppData\Local")) {
+        if (-not $u) { continue }
+        $sd = Join-Path $u 'StarDesk'
+        if (-not (Test-Path -LiteralPath $sd -ErrorAction SilentlyContinue)) { continue }
+        # EBWebView 是 WebView2 的标准用户数据目录名
+        foreach ($n in @('EBWebView', 'WebView2', 'StarDesk.exe.WebView2')) {
+            $p = Join-Path $sd $n
+            if (Test-Path -LiteralPath $p -ErrorAction SilentlyContinue) { $dirs.Add($p) }
+        }
+        # 兜底：StarDesk 目录下任何含 Network\Cookies 的子目录
+        Get-ChildItem -LiteralPath $sd -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            if (Test-Path -LiteralPath (Join-Path $_.FullName 'Network\Cookies') -ErrorAction SilentlyContinue) {
+                $dirs.Add($_.FullName)
+            }
+        }
+    }
+    return ,@($dirs | Select-Object -Unique)
+}
+
+function Get-StarDeskLoginState {
+    # 返回：signed=是否已登录（有可用 cookie），dirs=WebView2 目录，cookies=Cookies 文件
+    $out = [ordered]@{ signed = $false; dirs = @(); cookies = @(); note = '' }
+    $dirs = Get-StarDeskWebViewDirs
+    $out.dirs = @($dirs)
+    $ck = @()
+    foreach ($d in $dirs) {
+        foreach ($rel in @('Network\Cookies', 'Cookies')) {
+            $p = Join-Path $d $rel
+            if (Test-Path -LiteralPath $p -ErrorAction SilentlyContinue) { $ck += $p }
+        }
+    }
+    $out.cookies = @($ck)
+    if ($ck.Count -gt 0) {
+        # Cookies 文件存在且非空 → 视为有登录态（具体有效性与过期由服务端判定）
+        $sz = ($ck | ForEach-Object { (Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue).Length } | Measure-Object -Sum).Sum
+        if ($sz -and $sz -gt 1024) { $out.signed = $true; $out.note = "Cookies $($ck.Count) 个，共 $sz B" }
+        else { $out.note = "Cookies 文件过小（$sz B），可能只是空库" }
+    } else {
+        $out.note = '未找到 WebView2 Cookies（无头环境下界面没起来，登录态无从产生）'
+    }
+    return $out
+}
+
+function Backup-StarDeskLoginState([string]$Dest) {
+    # 把 WebView2 目录整体复制到 $Dest（用于随后 sync-up 到 139）
+    $st = Get-StarDeskLoginState
+    if (-not $st.signed) { return [ordered]@{ ok = $false; note = $st.note } }
+    try {
+        New-Item -ItemType Directory -Force -Path $Dest -ErrorAction SilentlyContinue | Out-Null
+        $n = 0
+        foreach ($d in $st.dirs) {
+            $leaf = Split-Path $d -Leaf
+            $t = Join-Path $Dest $leaf
+            # /MIR 会删目标多余文件；这里要「合并」用 /E
+            & robocopy $d $t /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP 2>&1 | Out-Null
+            if ($LASTEXITCODE -lt 8) { $n++ }
+        }
+        Log ("登录态已备份到 $Dest（$n 个目录）")
+        return [ordered]@{ ok = $true; note = "已备份 $n 个目录到 $Dest" }
+    } catch {
+        return [ordered]@{ ok = $false; note = ('备份失败: ' + $_.Exception.Message) }
+    }
+}
+
+function Restore-StarDeskLoginState([string]$Src) {
+    # 从 $Src 还原 WebView2 目录（主程序启动前调用；主程序运行时 Cookies 被独占，还原会失败）
+    if (-not (Test-Path -LiteralPath $Src -ErrorAction SilentlyContinue)) {
+        return [ordered]@{ ok = $false; note = "源目录不存在: $Src" }
+    }
+    $targets = @{
+        'EBWebView'            = (Join-Path $env:LOCALAPPDATA 'StarDesk\EBWebView')
+        'StarDesk.exe.WebView2'= (Join-Path $env:LOCALAPPDATA 'StarDesk\StarDesk.exe.WebView2')
+        'WebView2'             = (Join-Path $env:LOCALAPPDATA 'StarDesk\WebView2')
+    }
+    $n = 0
+    foreach ($leaf in $targets.Keys) {
+        $s = Join-Path $Src $leaf
+        if (-not (Test-Path -LiteralPath $s -ErrorAction SilentlyContinue)) { continue }
+        $t = $targets[$leaf]
+        try {
+            New-Item -ItemType Directory -Force -Path (Split-Path $t -Parent) -ErrorAction SilentlyContinue | Out-Null
+            & robocopy $s $t /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP 2>&1 | Out-Null
+            if ($LASTEXITCODE -lt 8) { $n++ }
+        } catch { Log ("还原 $leaf 异常: " + $_.Exception.Message) }
+    }
+    if ($n -gt 0) {
+        Log ("登录态已从 $Src 还原（$n 个目录）")
+        return [ordered]@{ ok = $true; note = "已还原 $n 个目录" }
+    }
+    return [ordered]@{ ok = $false; note = '没有可还原的目录' }
+}
+
 # ---------------------------------------------------------------- ① 读设备身份（ini）
 function Get-StarDeskIniPaths {
     $paths = New-Object System.Collections.Generic.List[string]
@@ -536,11 +642,21 @@ $configPath = ''
 $version = ''
 $sessionId = 0
 $codeSet = [ordered]@{ ok = $false; note = '未执行' }
+$loginState = [ordered]@{ signed = $false; dirs = @(); cookies = @(); note = '未检测' }
+$loginBackup = [ordered]@{ ok = $false; note = '未执行' }
+$loginDir = Join-Path $stateDir 'stardesk-login'
 
 if ($exe) {
     $version = Get-StarDeskVersion $exe
     Log ("installPath=$exe version=$version")
     if (-not $DryRun) {
+        # ★ 启动主程序**之前**先还原上次备份的登录态 —— 主程序一跑起来 Cookies 就被独占，
+        #   那时再还原必然失败（robocopy rc>=8）。
+        if (Test-Path -LiteralPath $loginDir -ErrorAction SilentlyContinue) {
+            $rs = Restore-StarDeskLoginState -Src $loginDir
+            Say ("登录态还原：" + $(if ($rs.ok) { 'OK' } else { '跳过' }) + "（$($rs.note)）")
+        }
+
         $sessionId = Start-StarDeskInteractive -Exe $exe
         $ident  = Get-StarDeskIdentity -Exe $exe
         $numberId   = [string]$ident.numberId
@@ -559,6 +675,15 @@ if ($exe) {
         # 固定密码优先用我们设的那个（已知明文），其次解 ini 里的密文
         $fixedCode = if ($codeSet.ok) { $CustomCode } else { Unprotect-StarDeskCode $ident.code }
         if ($fixedCode) { $codeSource = if ($codeSet.ok) { 'custom' } else { 'ini-dpapi' } }
+
+        # ★ 登录态：检测 + 有就备份（下次开机还原 → 不用重新验证）
+        Start-Sleep -Seconds 8
+        $loginState = Get-StarDeskLoginState
+        Say ("登录态：" + $(if ($loginState.signed) { '已登录' } else { '未登录' }) + "（$($loginState.note)）")
+        if ($loginState.signed) {
+            $loginBackup = Backup-StarDeskLoginState -Dest $loginDir
+            if ($loginBackup.ok) { Say "登录态已备份，下次开机自动还原（不用重新验证）" }
+        }
     }
 } else {
     Warn ("StarDesk 不可用: " + $install.note)
@@ -588,6 +713,8 @@ Write-Host "  版本       : $version" -ForegroundColor DarkGray
 Write-Host "  会话       : $sessionId" -ForegroundColor DarkGray
 Write-Host "  安装       : $($install.note)"
 Write-Host "  固定密码   : $($codeSet.note)" -ForegroundColor DarkGray
+Write-Host "  登录态     : $(if ($loginState.signed) { '已登录（cookie 已备份，下次开机免验证）' } else { '未登录' }) $($loginState.note)" -ForegroundColor $(if ($loginState.signed) { 'Green' } else { 'Yellow' })
+if ($loginBackup.ok) { Write-Host "  登录态备份 : $($loginBackup.note)" -ForegroundColor DarkGray }
 Write-Host "  状态       : $state" -ForegroundColor $(if ($state -eq 'OK') { 'Green' } elseif ($state -eq 'PARTIAL') { 'Yellow' } else { 'Red' })
 Write-Host "==========================================" -ForegroundColor Green
 Write-Host ""
@@ -607,6 +734,12 @@ Write-Status ([ordered]@{
     verificationCode = $fixedCode
     passwordSet      = [bool]$codeSet.ok
     passwordNote     = $codeSet.note
+    signedIn         = [bool]$loginState.signed
+    loginNote        = $loginState.note
+    loginCookies     = @($loginState.cookies)
+    loginBackedUp    = [bool]$loginBackup.ok
+    loginBackupNote  = $loginBackup.note
+    loginDir         = $loginDir
     codeSource       = $codeSource
     configPath       = $configPath
     version          = $version

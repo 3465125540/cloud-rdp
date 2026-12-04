@@ -36,8 +36,10 @@
       "%RDPUSERPROFILE%\\AppData\\Local\\WorkBuddy",
       "%RDPUSERPROFILE%\\AppData\\Roaming\\WorkBuddy",
       "C:\\ProgramData\\Netease\\GameViewer",
-      "%RDPUSERPROFILE%\\AppData\\Local\\GameViewer"
+      "%RDPUSERPROFILE%\\AppData\\Local\\GameViewer",
+      "C:\\ProgramData\\StarDesk"
     ],
+    "_comment_stardesk": "★ StarDesk（GameViewer 换皮，2026-12-04 接入）必须抓 ProgramData\\StarDesk：user_info.ini(内部 deviceId) / config.ini(uuid) / remote_assist_code.ini(纯数字设备 ID + DPAPI 固定密码) / user_setting.ini。为什么必须：云机每次开机都是全新 VM，ProgramData 不抓 → 每次都是全新设备，数字 ID 重新分配、固定密码丢失、且要重新登录账号。这就是用户说的「不要每次都重新验证」。⚠️ 与 UU远程 同样的 DPAPI 限制：customize_code 是 LocalMachine 密文，跨机解不开 → 还原后固定密码需重设（脚本每次开机都会重写，所以不影响）；但**明文 deviceId / uuid / 数字 ID** 能跨机带过去，「这台机器认得你」靠的是它们。⚠️ 登录 cookie 不在这个目录：StarDesk 的登录态走 WebView2（用户级 AppData\\Local\\StarDesk\\EBWebView），该目录默认被 excludeDirNames 里的 'IndexedDB'/'Cache' 等排除项命中——真要持久化登录态，得单独放行 EBWebView 下的 Network\\Cookies。",
     "_comment_excludeDirs": "按目录名排除（任意层级匹配），避免把缓存/依赖/仓库元数据拖进来",
     "excludeDirNames": [
       "node_modules",
