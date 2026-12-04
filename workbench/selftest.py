@@ -3182,6 +3182,75 @@ def main():
           "$uuInstaller -NoMail" in open(
               os.path.join(repo_dir, "scripts", "reinstall-apps.ps1"), encoding="utf-8-sig").read())
 
+    # ★ 实跑级验证（不是字符串断言）────────────────────────────────────────────
+    # 为什么要这层：T581–T595 全是 `in _sd` 式的源码 grep，只能证明「文件里写了这几个字」，
+    # 证明不了「真跑起来会产出状态文件 / 桌面 txt / 邮件正文带 StarDesk 段」。
+    # 实测踩过：改完脚本语法错、变量名写错、$PSScriptRoot 拼错，字符串断言全绿但运行时炸。
+    # 两道实跑闸门，全 fail-soft（拿不到 PowerShell 就跳过，不误判）：
+    #   T596 -DryRun 冒烟：exit 0 + _state\stardesk.json（含 deviceId）+ 桌面连接信息 txt
+    #   T597 邮件正文：造 stardesk.json 跑 send-connection-mail -DryRun，正文必须带「备用通道（StarDesk」
+    def _dec_ps(b):
+        """PowerShell 输出编码随宿主变（pwsh=UTF-8 / powershell 5.1=GBK），逐个试。"""
+        for _e in ("utf-8", "gbk", "cp936"):
+            try:
+                return b.decode(_e)
+            except Exception:
+                continue
+        return b.decode("utf-8", "replace")
+
+    _pwsh2 = shutil.which("pwsh") or shutil.which("powershell")
+    if _pwsh2 and _sd and _os.path.exists(_sd_path):
+        _sd_tmp = tempfile.mkdtemp(prefix="cloudrdp-sd-")
+        try:
+            _env = dict(os.environ)
+            _env["CLOUDRDP_SYS_DIR"] = _sd_tmp
+            # 隔离 PUBLIC 桌面写入，别污染开发机
+            _env["PUBLIC"] = os.path.join(_sd_tmp, "Public")
+            _os.makedirs(os.path.join(_env["PUBLIC"], "Desktop"), exist_ok=True)
+
+            _r1 = subprocess.run(
+                [_pwsh2, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-File", _sd_path, "-DryRun", "-NoMail"],
+                env=_env, capture_output=True, timeout=240)
+            _sj = os.path.join(_sd_tmp, "_state", "stardesk.json")
+            _dtxt = os.path.join(_env["PUBLIC"], "Desktop", "_CloudRDP_StarDesk连接信息.txt")
+            _sj_ok = False
+            if _os.path.exists(_sj):
+                try:
+                    with open(_sj, encoding="utf-8-sig") as _fh:
+                        _sj_ok = "deviceId" in json.load(_fh)
+                except Exception:
+                    _sj_ok = False
+            check("T596 ★ 实跑 -DryRun 冒烟：exit 0 + 产出 stardesk.json（含 deviceId）+ 桌面连接信息 txt",
+                  _r1.returncode == 0 and _sj_ok and _os.path.exists(_dtxt),
+                  "rc=%s json=%s txt=%s" % (_r1.returncode, _sj_ok, _os.path.exists(_dtxt)))
+
+            # ---- T597 邮件正文（0e 那封「连接信息」必须带 StarDesk 段）----
+            with open(_sj, "w", encoding="utf-8") as _fh:
+                json.dump({"machine": "a (selftest)", "deviceId": "123456789",
+                           "verificationCode": "A1B2C3", "codeSource": "config"}, _fh,
+                          ensure_ascii=False)
+            _env2 = dict(_env)
+            _env2.update({"MAIL_SMTP_HOST": "smtp.selftest.invalid", "MAIL_USER": "x@selftest.invalid",
+                          "MAIL_PASS": "dummy", "MAIL_TO": "y@selftest.invalid"})
+            _cm = _os.path.join(repo_dir, "scripts", "send-connection-mail.ps1")
+            _r2 = subprocess.run(
+                [_pwsh2, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-File", _cm, "-Ip", "100.64.0.1", "-User", "a", "-Pass", "x", "-DryRun"],
+                env=_env2, capture_output=True, timeout=240)
+            _body = _dec_ps(_r2.stdout) + _dec_ps(_r2.stderr)
+            check("T597 ★ 实跑 0e 邮件正文含 StarDesk 段（设备 ID / 验证码 / 会话级提示）",
+                  "备用通道（StarDesk" in _body and "123456789" in _body
+                  and "A1B2C3" in _body and "会话级" in _body,
+                  "rc=%s len=%d" % (_r2.returncode, len(_body)))
+        except Exception as _ex:
+            check("T596 ★ 实跑 -DryRun 冒烟：exit 0 + 产出 stardesk.json（含 deviceId）+ 桌面连接信息 txt",
+                  False, "%s: %s" % (type(_ex).__name__, _ex))
+            check("T597 ★ 实跑 0e 邮件正文含 StarDesk 段（设备 ID / 验证码 / 会话级提示）",
+                  False, "skip: 上一闸门异常")
+        finally:
+            shutil.rmtree(_sd_tmp, ignore_errors=True)
+
     # ---------------- 收尾 ----------------
     httpd.shutdown()
     httpd.server_close()
