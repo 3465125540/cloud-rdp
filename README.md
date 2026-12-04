@@ -716,7 +716,7 @@ env:
 
 ```bat
 workbench\start.cmd            :: 双击启动，自动开浏览器 http://127.0.0.1:8899
-python workbench\selftest.py   :: 离线自测（677 项）
+python workbench\selftest.py   :: 离线自测（679 项）
 ```
 
 | 面板 | 内容 |
@@ -1790,7 +1790,7 @@ POST 内容正确 / 返回后清标记并提示「已同步到池子」/ 失败�
 账号表「实时监测」列多了 **私有/公开** 徽标（私有还显示「本月 N 分」）。
 
 #### 验证
-- `selftest.py` **677 PASS / 0 FAIL**（全量，含本批 T581–T597 StarDesk）
+- `selftest.py` **679 PASS / 0 FAIL**（全量，含本批 T581–T599 StarDesk）
 - `pool-lib.ps1` / `pool-coordinator.ps1` 过 `[Parser]::ParseFile` 语法校验 + 四个新函数确认可加载
 - **额度算法用真实数据核对**：hub 本月 114 条 run、Σ12793 分钟 → ×2 = **25586 计费分钟**（> 阈值 1800 ✅）
 - **可见性徽标**用真实 `/api/accounts` 跑 `renderAccounts()`：私有 → 「私有 · 本月 1234 分」（黄）、公开 → 「公开」，4 项断言全过
@@ -1891,7 +1891,7 @@ cloud-rdp/
 ├── .github/workflows/windows-rdp.yml   # 主工作流（28 步，见下表）
 ├── workbench/                          # 【新】GitHub 虚拟机管理工作台（本机仪表盘，Python 标准库零依赖）
 │   ├── server.py                       #   后端：HTTP 服务 + 全部 API
-│   ├── selftest.py                     #   离线自测（677 项）
+│   ├── selftest.py                     #   离线自测（679 项）
 │   ├── start.cmd                       #   双击启动（※纯 ASCII，见 workbench/README.md）
 │   ├── config.example.json             #   配置样例（复制成 config.json）
 │   └── static/                         #   前端：index.html / styles.css / app.js

@@ -26,3 +26,4 @@ workbench/_auto-start-state.json.tmp
 # Python 缓存
 __pycache__/
 *.pyc
+_redispatch_cloudrdp.py

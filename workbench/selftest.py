@@ -3154,6 +3154,36 @@ def main():
     check("T592 ★ fail-soft：脚本永远 exit 0 + 默认不发信（0e 合并）",
           _sd.rstrip().endswith("exit 0") and "-not $Mail" in _sd)
 
+    # ★ BOM 铁律（2026-12-04 真机事故）：0c1 是用 **powershell.exe（5.1）** 跑脚本的。
+    #   Windows PowerShell 5.1 读**无 BOM 的 UTF-8** .ps1 会按系统 ANSI（中文机=GBK）解码，
+    #   中文注释变 `閫氳繃` 这类乱码 → 引号/括号被吞 → 语法错误 → 脚本静默退出。
+    #   真机后果：sd-0c1.out 里只有一行 "EXIT="（$LASTEXITCODE 为空），
+    #   stardesk.json / stardesk.log 一个都没产出 → 0e 邮件里 StarDesk 段整段消失。
+    #   ★ 这条必须钉死：本仓库所有含中文的 .ps1 一律要 UTF-8 BOM。
+    _bom_bad = []
+    for _fn in sorted(_os.listdir(_os.path.join(repo_dir, "scripts"))):
+        if not _fn.lower().endswith(".ps1"):
+            continue
+        _fp = _os.path.join(repo_dir, "scripts", _fn)
+        with open(_fp, "rb") as _fh:
+            _head = _fh.read(3)
+        if _head == b"\xef\xbb\xbf":
+            continue
+        with open(_fp, "rb") as _fh:
+            _raw = _fh.read()
+        try:
+            _raw.decode("ascii")      # 纯 ASCII 脚本不需要 BOM，5.1 也能正常读
+            continue
+        except UnicodeDecodeError:
+            _bom_bad.append(_fn)
+    check("T598 ★ 所有含中文的 scripts/*.ps1 必须带 UTF-8 BOM（5.1 读无 BOM 的 UTF-8 会按 GBK 解码→语法错→静默退出）",
+          not _bom_bad, "缺 BOM: " + ", ".join(_bom_bad[:8]))
+
+    check("T599 ★ 0c1 兜底：$LASTEXITCODE 为空记 EXIT=99（脚本没跑起来不能伪装成「跑完了」）+ 硬检查 stardesk.json 是否落盘",
+          "$sdRc = if ($null -eq $LASTEXITCODE) { 99 } else { $LASTEXITCODE }" in wf_txt
+          and "未产出 stardesk.json" in wf_txt
+          and "stardesk.json 已落盘" in wf_txt)
+
     # 迁移收尾铁律：旧远程方案必须从**可执行路径**里彻底消失。
     # 文档里保留「与旧方案的差异」对比是有价值的（后来者要知道为什么换），
     # 但 scripts/ 下不许再有旧实现，工作流也不许再调旧脚本。
@@ -3198,9 +3228,12 @@ def main():
                 continue
         return b.decode("utf-8", "replace")
 
-    _pwsh2 = shutil.which("pwsh") or shutil.which("powershell")
+    _pwsh2 = shutil.which("powershell") or shutil.which("pwsh")
     if _pwsh2 and _sd and _os.path.exists(_sd_path):
         _sd_tmp = tempfile.mkdtemp(prefix="cloudrdp-sd-")
+        # ★ 用「已判定」标记避免 except 分支重复 check（重复会让 PASS/FAIL 计数虚高，
+        #   2026-12-04 实测：去 BOM 时 T596 被记了两次 FAIL）。
+        _t596_done = _t597_done = False
         try:
             _env = dict(os.environ)
             _env["CLOUDRDP_SYS_DIR"] = _sd_tmp
@@ -3224,6 +3257,7 @@ def main():
             check("T596 ★ 实跑 -DryRun 冒烟：exit 0 + 产出 stardesk.json（含 deviceId）+ 桌面连接信息 txt",
                   _r1.returncode == 0 and _sj_ok and _os.path.exists(_dtxt),
                   "rc=%s json=%s txt=%s" % (_r1.returncode, _sj_ok, _os.path.exists(_dtxt)))
+            _t596_done = True
 
             # ---- T597 邮件正文（0e 那封「连接信息」必须带 StarDesk 段）----
             with open(_sj, "w", encoding="utf-8") as _fh:
@@ -3243,11 +3277,14 @@ def main():
                   "备用通道（StarDesk" in _body and "123456789" in _body
                   and "A1B2C3" in _body and "会话级" in _body,
                   "rc=%s len=%d" % (_r2.returncode, len(_body)))
+            _t597_done = True
         except Exception as _ex:
-            check("T596 ★ 实跑 -DryRun 冒烟：exit 0 + 产出 stardesk.json（含 deviceId）+ 桌面连接信息 txt",
-                  False, "%s: %s" % (type(_ex).__name__, _ex))
-            check("T597 ★ 实跑 0e 邮件正文含 StarDesk 段（设备 ID / 验证码 / 会话级提示）",
-                  False, "skip: 上一闸门异常")
+            if not _t596_done:
+                check("T596 ★ 实跑 -DryRun 冒烟：exit 0 + 产出 stardesk.json（含 deviceId）+ 桌面连接信息 txt",
+                      False, "%s: %s" % (type(_ex).__name__, _ex))
+            if not _t597_done:
+                check("T597 ★ 实跑 0e 邮件正文含 StarDesk 段（设备 ID / 验证码 / 会话级提示）",
+                      False, "skip: 上一闸门异常")
         finally:
             shutil.rmtree(_sd_tmp, ignore_errors=True)
 

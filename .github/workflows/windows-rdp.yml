@@ -389,7 +389,12 @@ jobs:
             ('$env:RDP_USERNAME = "' + [string]$env:RDP_USERNAME + '"')
             ('$env:MAIL_TO = "' + [string]$env:MAIL_TO + '"')
             ("& `"" + $sdScript + "`" -LogPath `"" + (Join-Path $env:CLOUDRDP_SYS_DIR '_state\stardesk.log') + "`" *> `"" + $sdOut + "`"")
-            ('"EXIT=$LASTEXITCODE" | Out-File -FilePath "' + $sdOut + '" -Append -Encoding utf8')
+            # ★ $LASTEXITCODE 为空 = 脚本根本没执行起来（最典型：.ps1 缺 UTF-8 BOM，
+            #   powershell 5.1 按 GBK 解码中文注释 → 语法错误 → 直接退出，什么都没输出）。
+            #   这种情况若原样写 "EXIT="，0c1 的 ^EXIT= 会立刻匹配上 → 秒过并 success（假绿）。
+            #   所以空码一律记 99，让日志一眼能看出「脚本没跑起来」而不是「跑完了没结果」。
+            ('$sdRc = if ($null -eq $LASTEXITCODE) { 99 } else { $LASTEXITCODE }')
+            ('"EXIT=$sdRc" | Out-File -FilePath "' + $sdOut + '" -Append -Encoding utf8')
           ) | Out-File -LiteralPath $sdWrap -Encoding UTF8
           $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -File "' + $sdWrap + '"')
           $pri = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
@@ -402,6 +407,15 @@ jobs:
           for ($i = 0; $i -lt 1380; $i++) { Start-Sleep -Seconds 1; if ((Test-Path $sdOut) -and (Select-String -LiteralPath $sdOut -Pattern "^EXIT=" -Quiet)) { $sdDone = $true; break } }
           Unregister-ScheduledTask -TaskName 'CloudRDP-StarDesk-0c1' -Confirm:$false -ErrorAction SilentlyContinue
           if (Test-Path $sdOut) { Get-Content -LiteralPath $sdOut } else { Write-Host '[0c1] SYSTEM 任务未产出输出（已到等待上限）' }
+          # ★ 硬检查：脚本「跑完」不等于「有结果」。stardesk.json 没落盘时 0e 那封邮件的
+          #   StarDesk 段必然是空的 —— 在这里就喊出来，别等用户收到信才发现。
+          $sdJson = Join-Path $env:CLOUDRDP_SYS_DIR '_state\stardesk.json'
+          if (-not (Test-Path $sdJson)) {
+            Write-Host '[0c1] ⚠️ 未产出 stardesk.json —— 0e 邮件的 StarDesk 段会是空的。' -ForegroundColor Yellow
+            Write-Host '[0c1]    排查顺序：1) scripts\install-stardesk.ps1 是否带 UTF-8 BOM（缺 BOM 时 powershell 5.1 会按 GBK 解中文→语法错误→静默退出）；2) 上面 rd-0c1 输出的 EXIT 是否为 99。' -ForegroundColor Yellow
+          } else {
+            Write-Host ("[0c1] stardesk.json 已落盘（{0} B）" -f (Get-Item $sdJson).Length)
+          }
       - name: 0b2. 会话归属校正（控制台交给 a）+ 装 SYSTEM 交接任务 + 桌面「切到 UU远程」快捷方式 + 无感自动交接
         shell: pwsh
         run: |
