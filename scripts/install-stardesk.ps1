@@ -21,7 +21,7 @@
          [remote_assist_code]
          id=<纯数字设备 ID>
          customize_code=<DPAPI 密文>      ← 固定密码（UU远程 的 CLI -c 写的就是它）
-         verify_type=2                    ← 仅使用自定义码
+         verify_type=1                    ← 仅使用自定义码（实测值！2 无效）
          enable_remote=1
        实测：直接写这个 ini、重启服务，服务**不会删它**（结构被接受）。
        DPAPI 必须用 **LocalMachine** 作用域 —— 服务（SYSTEM）和用户会话都要能解。
@@ -44,7 +44,7 @@
 
   固定密码（无人值守的关键，默认写入）：
     格式 8~16 位、字母+数字都要有（`a1234567` 合规；可用 CLOUDRDP_STARDESK_CODE 覆盖）。
-    写入 `customize_code`（DPAPI LocalMachine）+ `verify_type=2`（仅自定义码）+
+    写入 `customize_code`（DPAPI LocalMachine）+ `verify_type=1`（仅自定义码）+
     `enable_remote=1`（允许远程支持），然后重启 StarDeskService 生效。
 
   安装策略（分层，全部 fail-soft）：
@@ -83,7 +83,7 @@ param(
     [int]$ProbeSeconds  = 60,
     # ★ 固定密码（无人值守的关键）：8~16 位、字母+数字都要有。
     #   写入 remote_assist_code.ini 的 customize_code（DPAPI LocalMachine 加密）
-    #   + verify_type=2（仅自定义码），与 UU远程 的 CLI `-c` 等价。
+    #   + verify_type=1（仅自定义码），与 UU远程 的 CLI `-c` 等价。
     [string]$CustomCode = $(if ($env:CLOUDRDP_STARDESK_CODE) { [string]$env:CLOUDRDP_STARDESK_CODE } else { 'a1234567' }),
     [switch]$SkipInstall,
     [switch]$NoSetCode,
@@ -532,14 +532,20 @@ function Set-StarDeskFixedCode([string]$Code) {
         $now = [int][double]::Parse((Get-Date -UFormat %s))
         # 保留已有 id / 其它键，只覆盖与「固定密码」相关的
         $exist = @{}
+        $existSect = ''
         if (Test-Path $ini) {
             foreach ($ln in (Get-Content -LiteralPath $ini -Encoding UTF8 -ErrorAction SilentlyContinue)) {
                 $s = ([string]$ln).Trim()
-                if (-not $s -or $s.StartsWith('[') -or $s.StartsWith(';') -or $s.StartsWith('#')) { continue }
+                if (-not $s -or $s.StartsWith(';') -or $s.StartsWith('#')) { continue }
+                if ($s -match '^\[(.+)\]$') { $existSect = $Matches[1]; continue }
                 $i = $s.IndexOf('='); if ($i -le 0) { continue }
                 $exist[$s.Substring(0, $i).Trim()] = $s.Substring($i + 1).Trim()
             }
         }
+        # ★ 段名必须沿用**已有**的那个（实测是内部 deviceId，如 [aeawwevguaabsxej]），
+        #   不能写死 [remote_assist_code] —— StarDesk 按 deviceId 分段找，
+        #   段名不对等于没写（服务读不到，固定密码不生效）。
+        $sectName = if ($existSect) { $existSect } else { 'remote_assist_code' }
         $out = [ordered]@{
             'id'                        = [string]$exist['id']
             'code'                      = [string]$exist['code']
@@ -547,17 +553,17 @@ function Set-StarDeskFixedCode([string]$Code) {
             'last_refresh_time'         = [string]$now
             'enable_remote'             = '1'
             'customize_code'            = $enc
-            'verify_type'               = '2'
+            'verify_type'               = '1'
             'connect_type'              = '0'
             'has_code'                  = '1'
             'remote_assist_entropy'     = [string]$exist['remote_assist_entropy']
             'remote_assist_entropy_version' = '1'
         }
-        $lines = @('[remote_assist_code]')
+        $lines = @("[$sectName]")
         foreach ($k in $out.Keys) { $lines += ("{0}={1}" -f $k, $out[$k]) }
         $lines -join "`r`n" | Out-File -LiteralPath $ini -Encoding UTF8 -Force
-        Log ("固定密码已写入: $ini (DPAPI LocalMachine, verify_type=2 仅自定义码)")
-        return [ordered]@{ ok = $true; note = '已写入（DPAPI + verify_type=2）'; path = $ini; encrypted = $enc }
+        Log ("固定密码已写入: $ini (section=$sectName, DPAPI LocalMachine, verify_type=1)")
+        return [ordered]@{ ok = $true; note = "已写入（section=$sectName, DPAPI + verify_type=1）"; path = $ini; encrypted = $enc }
     } catch {
         return [ordered]@{ ok = $false; note = ('写入失败: ' + $_.Exception.Message) }
     }
