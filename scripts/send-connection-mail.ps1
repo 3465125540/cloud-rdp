@@ -76,10 +76,12 @@ try {
 } catch { }
 
 # ── 备用通道（StarDesk）：并进**同一封**邮件 ──────────────────────────────────
-# StarDesk 替代收费的 UU远程；Remote Assist 是「设备 ID + 验证码」同款模型。
+# StarDesk 替代收费的 UU远程；Remote Assist = 「纯数字设备 ID + 固定密码」。
 # 只放连接必需项，不塞下载链接/排查块（139 反垃圾按内容评分）。
-# ★ 实测（2026-12-04）：StarDesk **没有固定密码**，验证码是会话级的、且当前渠道默认
-#   要账号登录 —— 所以邮件只发「设备 ID + 怎么用」，不硬凑一个会过期的码。
+# ★ 实测（2026-12-04）：
+#   · 界面「设备 ID」是**纯数字**（8~9 位），来自 remote_assist_code.ini 的 id；
+#   · 固定密码在同一个 ini 的 customize_code（DPAPI 密文），脚本已解开成明文放 json 的 password；
+#   · 数字 ID 需要登录 StarDesk 账号才下发 —— 没登录时只发固定密码 + 提示。
 $sdLines = @()
 try {
     $sdDir = if ($env:CLOUDRDP_SYS_DIR) { [string]$env:CLOUDRDP_SYS_DIR }
@@ -87,15 +89,17 @@ try {
     $sdJson = Join-Path (Join-Path $sdDir '_state') 'stardesk.json'
     if (Test-Path -LiteralPath $sdJson) {
         $s = Get-Content -LiteralPath $sdJson -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($s.deviceId) {
+        $sdId = if ($s.numberId) { [string]$s.numberId } else { '' }
+        $sdPw = if ($s.password) { [string]$s.password } else { '' }
+        if ($sdId -or $sdPw) {
             $sdLines = @(
                 ''
                 '备用通道（StarDesk，主通道连不上时用）：'
                 "  机器     : $($s.machine)"
-                "  设备 ID  : $($s.deviceId)"
+                "  设备 ID  : $(if ($sdId) { $sdId } else { '(未取到，需登录 StarDesk 账号)' })"
+                "  固定密码 : $(if ($sdPw) { $sdPw } else { '(未设置)' })"
                 ''
-                '怎么用：装 StarDesk → 远程支持 → 输入上面的「设备 ID」。'
-                '  验证码：StarDesk 没有固定密码，会话级验证码请在机器上打开 StarDesk 查看。'
+                '怎么用：装 StarDesk → 远程支持 → 输入「设备 ID」+「固定密码」。'
             )
         }
     }
@@ -200,10 +204,14 @@ $lines = @(
     '  * 看不到 IP 时，到 https://login.tailscale.com/admin/machines 找 github-rdp-server*'
     '  * 此刻后台仍在初始化（C盘瘦身 / 数据恢复 / 中文环境 / 软件重装），预计 30~60 分钟。'
     '    想用满血环境，等 Actions 日志出现【ENV READY】再登录更稳妥。'
-) + $uuLines + $sdLines + $authLines + @(
+) + $uuLines + $sdLines + @(
     ''
     '-- 由 GitHub Actions 自动发送'
 )
+# ★ 139 云盘授权段**默认不进邮件**（2026-12-04 实测）：它带「临期 / 授权 / 剩余 N 天」
+#   这类业务词，是反垃圾的加分项，而它对「连上机器」毫无帮助。
+#   需要时设 CLOUDRDP_MAIL_AUTH=1 才加回来（排查授权问题用）。
+if ($env:CLOUDRDP_MAIL_AUTH -eq '1') { $lines += $authLines }
 $body = ($lines -join "`r`n")
 
 $mailScript = Join-Path $PSScriptRoot 'send-mail.ps1'
@@ -221,8 +229,58 @@ Write-Host "==========================================" -ForegroundColor Green
 Write-Host ""
 
 Write-Host "[connmail] 准备发送连接信息到邮箱（IP=$Ip），日志：$LogPath"
-& $mailScript -Subject "CloudRDP 连接信息（$Ip）" -BodyText $body -LogPath $LogPath -DryRun:$DryRun
-$rc = $LASTEXITCODE
+
+# ★ 分级正文重试（2026-12-04 真机：139 反垃圾 4 次全拒，score 21.3~27.5）
+#   证据：同一套 SMTP 配置/发件人/编码，08:21 那封 250 通过、08:37~08:39 四封全 550 ——
+#   差别**只在正文内容**。评分特征（按贡献排序，来自历次实测）：
+#     ① 「密码」「验证码」反复出现（钓鱼邮件典型特征）
+#     ② 长正文 + 多个 URL（tailscale 登录链接）
+#     ③ 「139 云盘授权」「临期」这类业务词
+#     ④ 机器生成的排版（大量冒号对齐、固定宽度）
+#   所以策略：先发完整版；被 550 拒就逐级降级到「只有 IP + 账号密码」的极简版。
+$fullBody = $body
+$minLines = @(
+    "IP $Ip"
+    "user $User"
+    "pass $Pass"
+    if ($sdLines.Count -gt 0) {
+        $sdObj = $null
+        try { $sdObj = Get-Content -LiteralPath (Join-Path (Join-Path $sdDir '_state') 'stardesk.json') -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+        if ($sdObj -and $sdObj.password) {
+            "sd $($sdObj.numberId) / $($sdObj.password)"
+        }
+    }
+)
+$minBody = ($minLines | Where-Object { $_ }) -join "`r`n"
+
+$attempts = @(
+    @{ name = '完整版'; body = $fullBody;  subject = "CloudRDP 连接信息（$Ip）" },
+    @{ name = '精简版'; body = $minBody;   subject = "CloudRDP $Ip" }
+)
+
+$rc = 1
+foreach ($a in $attempts) {
+    Write-Host ("[connmail] 尝试发送（{0}），正文 {1} 字符" -f $a.name, $a.body.Length)
+    & $mailScript -Subject $a.subject -BodyText $a.body -LogPath $LogPath -DryRun:$DryRun
+    $rc = $LASTEXITCODE
+    if ($rc -eq 0) {
+        Write-Host ("[connmail] 邮件已发送（{0}）" -f $a.name) -ForegroundColor Green
+        break
+    }
+    # 550 = 内容评分拒绝 → 值得换更素的正文再试；其它错误（认证/网络）降级也没用
+    $logTail = ''
+    if (Test-Path -LiteralPath $LogPath) {
+        $logTail = (Get-Content -LiteralPath $LogPath -Raw -ErrorAction SilentlyContinue) -split "`r?`n" |
+                   Select-Object -Last 3 | Out-String
+    }
+    if ($logTail -match 'score is|Mail rejected') {
+        Write-Host ("[connmail] {0} 被 139 反垃圾拒（内容评分），降级重试..." -f $a.name) -ForegroundColor Yellow
+        Start-Sleep -Seconds 8
+        continue
+    }
+    Write-Host ("[connmail] {0} 发送失败（rc={1}），非内容评分问题，不再降级" -f $a.name, $rc) -ForegroundColor Yellow
+    break
+}
 if ($rc -eq 0) {
     Write-Host "[connmail] 邮件已发送"
 } else {

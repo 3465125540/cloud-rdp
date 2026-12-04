@@ -3094,12 +3094,13 @@ def main():
           _alist.count("Set-AlistAuthState -Status 'EXPIRED'") >= 3
           and "authorization has expired" in _alist
           and "exit 0" in _alist)
-    check("T562 ★ 连接邮件授权段：显示剩余天数 / 到期 UTC，且不回显 token、密码、Cookie",
+    check("T562 ★ 连接邮件授权段：显示剩余天数 / 到期 UTC，且不回显 token、密码、Cookie（默认不进邮件，CLOUDRDP_MAIL_AUTH=1 才加）",
           "function Get-139AuthMailLines" in _mail
           and "剩余约 $dd 天" in _mail
           and "已过期约 $dd 天" in _mail
           and "$expText" in _mail
-          and "$uuLines + $sdLines + $authLines" in _mail
+          and "$uuLines + $sdLines" in _mail
+          and "CLOUDRDP_MAIL_AUTH" in _mail
           and "账号密码全量登录" in _mail)
     check("T563 ★ windows-rdp 0e 步透传 139 四个 Secret（邮件在 AList 部署之前，须自带授权）",
           all(("%s: ${{ secrets.%s }}" % (k, k)) in _e0 for k in
@@ -3128,20 +3129,23 @@ def main():
     check("T582 ★ 安装走官方 1.4.2 直链 + NSIS /S（winget 的 1.0.5 会被强制升级，只作兜底）",
           "StarDesk_Setup_1.4.2" in _sd and "'/S'" in _sd
           and "Install-StarDeskViaWinget" in _sd and "-1978335189" in _sd)
-    check("T583 ★ 设备身份从 ini 读：C:\\ProgramData\\StarDesk\\user_info.ini 的 [General] deviceId",
-          "user_info.ini" in _sd and "deviceId" in _sd
-          and "Get-StarDeskIdentityFromIni" in _sd and "Read-IniValue" in _sd)
-    check("T584 ★ CLI 兜底：bin\\stardeskmgr.exe --list-devices（1.4.2 才带，走 IPC 需同会话）",
-          "stardeskmgr.exe" in _sd and "--list-devices" in _sd
-          and "Get-StarDeskIdentityFromCli" in _sd)
+    check("T583 ★ 设备身份从 remote_assist_code.ini 读：id（纯数字设备 ID）+ customize_code（固定密码）",
+          "remote_assist_code.ini" in _sd and "'id', 'assist_id'" in _sd
+          and "customize_code" in _sd and "Get-StarDeskIdentityFromIni" in _sd
+          and "Read-IniValue" in _sd)
+    check("T584 ★ 固定密码：DPAPI(LocalMachine) 加密写 customize_code + verify_type=2（仅自定义码）",
+          "Protect-StarDeskCode" in _sd and "DataProtectionScope]::LocalMachine" in _sd
+          and "Set-StarDeskFixedCode" in _sd and "'verify_type'" in _sd
+          and "'enable_remote'" in _sd)
     check("T585 ★ 主程序必须在交互会话跑（SYSTEM/session 0 下会立刻退）→ PsExec -i <console> 拉起",
           "Get-ConsoleSessionId" in _sd and "PsExec64.exe" in _sd
           and "-i $sid" in _sd and "quser" in _sd)
-    check("T586 ★ 状态 JSON 字段：stardesk.json / deviceId / uuid / codeSource / sessionId",
-          "stardesk.json" in _sd and "deviceId" in _sd and "uuid" in _sd
-          and "codeSource" in _sd and "sessionId" in _sd)
-    check("T587 ★ 环境变量透出：STARDESK_REMOTE= / STARDESK_DEVICE= / STARDESK_UUID=",
-          "STARDESK_REMOTE=" in _sd and "STARDESK_DEVICE=" in _sd and "STARDESK_UUID=" in _sd)
+    check("T586 ★ 状态 JSON 字段：numberId / deviceId / password / passwordSet / codeSource",
+          "stardesk.json" in _sd and "numberId" in _sd and "passwordSet" in _sd
+          and "passwordNote" in _sd and "codeSource" in _sd)
+    check("T587 ★ 环境变量透出：STARDESK_DEVICE（纯数字）/ STARDESK_CODE（固定密码）/ STARDESK_DEVICE_LONG",
+          "STARDESK_DEVICE=" in _sd and "STARDESK_CODE=" in _sd
+          and "STARDESK_DEVICE_LONG=" in _sd)
     check("T588 ★ 0c1 用 SYSTEM 计划任务跑，等待条件是 EXIT= 标记且上限 1380s（对齐 timeout-minutes 25）",
           "CloudRDP-StarDesk-0c1" in wf_txt and "sd-0c1.out" in wf_txt
           and "Select-String -LiteralPath $sdOut -Pattern \"^EXIT=\"" in wf_txt
@@ -3152,9 +3156,9 @@ def main():
     check("T590 ★ 桌面连接信息文件：_CloudRDP_StarDesk连接信息.txt（Public → 用户桌面 → 状态目录三档回落）",
           "_CloudRDP_StarDesk连接信息.txt" in _sd and "$env:PUBLIC" in _sd
           and "stardesk-info.txt" in _sd)
-    check("T591 ★ 0e 邮件含「备用通道（StarDesk」段：只发设备 ID + 「验证码到机器上看」",
+    check("T591 ★ 0e 邮件含「备用通道（StarDesk」段：纯数字设备 ID + 固定密码",
           "备用通道（StarDesk" in cmsg_txt and "stardesk.json" in cmsg_txt
-          and "设备 ID" in cmsg_txt and "没有固定密码" in cmsg_txt)
+          and "numberId" in cmsg_txt and "固定密码" in cmsg_txt)
     check("T592 ★ fail-soft：脚本永远 exit 0 + 默认不发信（0e 合并）",
           _sd.rstrip().endswith("exit 0") and "-not $Mail" in _sd)
 
@@ -3265,8 +3269,9 @@ def main():
 
             # ---- T597 邮件正文（0e 那封「连接信息」必须带 StarDesk 段）----
             with open(_sj, "w", encoding="utf-8") as _fh:
-                json.dump({"machine": "a (selftest)", "deviceId": "123456789",
-                           "uuid": "1111-2222", "codeSource": "ini"}, _fh,
+                json.dump({"machine": "a (selftest)", "numberId": "123456789",
+                           "deviceId": "aeawwettlqabsufa", "uuid": "1111-2222",
+                           "password": "a1234567", "codeSource": "custom"}, _fh,
                           ensure_ascii=False)
             _env2 = dict(_env)
             _env2.update({"MAIL_SMTP_HOST": "smtp.selftest.invalid", "MAIL_USER": "x@selftest.invalid",
@@ -3277,9 +3282,9 @@ def main():
                  "-File", _cm, "-Ip", "100.64.0.1", "-User", "a", "-Pass", "x", "-DryRun"],
                 env=_env2, capture_output=True, timeout=240)
             _body = _dec_ps(_r2.stdout) + _dec_ps(_r2.stderr)
-            check("T597 ★ 实跑 0e 邮件正文含 StarDesk 段（设备 ID + 「没有固定密码」提示）",
+            check("T597 ★ 实跑 0e 邮件正文含 StarDesk 段（纯数字设备 ID + 固定密码）",
                   "备用通道（StarDesk" in _body and "123456789" in _body
-                  and "设备 ID" in _body and "没有固定密码" in _body,
+                  and "a1234567" in _body and "固定密码" in _body,
                   "rc=%s len=%d" % (_r2.returncode, len(_body)))
             _t597_done = True
         except Exception as _ex:

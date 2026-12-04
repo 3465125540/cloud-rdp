@@ -389,7 +389,13 @@ while ($true) {
         $wire = $payload -replace '(?m)^\.', '..'
         $writer.Write($wire + "`r`n.`r`n")
         $writer.Flush()
-        Invoke-SmtpCmd $writer $reader $null @(250) 'DATA end' | Out-Null
+        Invoke-SmtpCmd $writer $reader $null @(250) 'DATA end' | ForEach-Object {
+            # ★ 必须把 250 的原文记下来：139 存在「收下后静默丢弃」——SMTP 层回 250，
+            #   但邮件不进收件箱。日志只有一行「已发送」时，根本分不清是
+            #   「投递成功」还是「250 了但被吞」，只能瞎猜（2026-12-04 用户反馈「未收到邮件」）。
+            #   记下 250 附带的 queue-id / 提示，才能拿去 139 网页端或客服对账。
+            Write-MLog ("DATA end 250：{0}" -f (($_.Lines) -join ' | '))
+        }
         Set-MStage 'quit'
         try { Invoke-SmtpCmd $writer $reader 'QUIT' @(221) 'QUIT' | Out-Null } catch { }
 

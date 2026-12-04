@@ -6,40 +6,58 @@
   为什么换它：UU远程（网易 GameViewer）2026 年起收费。StarDesk 的 Remote Assist
   提供同款「设备 ID + 验证码」连接模型，且免费。
 
-  ★ 实测事实（2026-12-04 云机 100.105.225.32，改本脚本前必读）：
+  ★ 实测事实（2026-12-04 云机 100.100.16.49 / 100.105.225.32，改本脚本前必读）：
     1. StarDesk 就是网易 GameViewer 换皮 —— 日志里是 `GameViewerApplication` /
        `nrdbusiness.cpp` / `channel: webcoop`，所以 ini 布局和 UU远程 一脉相承。
     2. 安装：NSIS 静默 `/S`，装到 `C:\Program Files\StarDesk`，主程序 `bin\StarDesk.exe`。
     3. **1.0.5（winget 里的版本）会被强制升级到 1.4.2**，而 1.4.2 才带 CLI
        （`bin\stardeskmgr.exe`）。所以这里直接用官方直链装 1.4.2，省掉一次升级往返。
-    4. 设备身份落在 `C:\ProgramData\StarDesk\user_info.ini`：
-         [General]
-         deviceId=aeawwettlqabsufa      ← 16 位字母数字（不是纯数字！）
-       `uuid` 在 `config.ini`。这两个文件由**主程序**在交互会话里跑起来后才生成。
-    5. **主程序必须在交互会话（控制台 session）里跑**：SYSTEM / session 0 下
-       `StarDesk.exe` 会立刻退出（实测 pid 起了又没，日志无 client 记录）。
-    6. CLI `stardeskmgr --list-devices` 走 IPC（要求与主程序同会话），跨会话调用报
-       `Empty response from main application`（exit=4）。**读 ini 比调 CLI 稳**。
-    7. StarDesk **没有固定密码**：Remote Assist 的验证码是会话级的，且当前渠道
-       （webcoop）默认要账号登录。所以邮件只发「设备 ID + 怎么用」，验证码留人工看。
+    4. **两套 ID 别搞混**（这是之前踩的最大坑）：
+       · 界面「设备 ID」= **纯数字**（8~9 位），主控端就输这个。
+         来源：`C:\ProgramData\StarDesk\remote_assist_code.ini` 的 `id`
+       · 内部 `deviceId` = 16 位字母数字（如 aeawwetxj4absumo），在 `user_info.ini`，
+         是服务端标识，**用户输不进去**（界面只收数字）。
+    5. **固定密码**同样在 `remote_assist_code.ini`：
+         [remote_assist_code]
+         id=<纯数字设备 ID>
+         customize_code=<DPAPI 密文>      ← 固定密码（UU远程 的 CLI -c 写的就是它）
+         verify_type=2                    ← 仅使用自定义码
+         enable_remote=1
+       实测：直接写这个 ini、重启服务，服务**不会删它**（结构被接受）。
+       DPAPI 必须用 **LocalMachine** 作用域 —— 服务（SYSTEM）和用户会话都要能解。
+    6. **必须登录账号才能拿到数字 ID**：官方帮助 Step 2 原文
+       「Before connecting, both the host device and client device must be signed in」。
+       未登录时 CLI 会直接报 `Error: Application is not logged in`，
+       且 `remote_assist_code.ini` 的 `id` 保持为空。所以：
+         · 想全自动 → 在仓库 Secret 里配 StarDesk 账号，脚本里做登录（见 TODO）
+         · 只配固定密码 → state=PARTIAL，数字 ID 需人工登录后回填
+    7. **主程序必须在交互会话（控制台 session）里跑**：SYSTEM / session 0 下
+       `StarDesk.exe` 起了立刻退，不会生成任何 ini。
+    8. CLI `stardeskmgr --list-devices` 走 IPC（要求与主程序同会话 + 已登录），
+       跨会话/未登录都拿不到 → **读 ini 比调 CLI 稳**。
 
-  取设备 ID 的顺序（每级都 fail-soft）：
-    ① 读 `C:\ProgramData\StarDesk\user_info.ini` 的 `deviceId`
-       （首选，实测稳定；兼容 `%APPDATA%` / `systemprofile` 等其它账户路径）
-    ② 读 `config.ini` 的 `uuid`（兜底标识，不是设备 ID，但能定位到机器）
-    ③ 调 `bin\stardeskmgr.exe --list-devices`（要求主程序在同会话，多数情况拿不到）
-    全部失败 → state=PARTIAL，邮件/桌面 txt 明确写「请到机器上打开 StarDesk 查看」。
+  取身份的优先级（每级 fail-soft）：
+    ① `remote_assist_code.ini`：`id`（纯数字设备 ID）+ `customize_code`（固定密码）
+    ② `user_info.ini` / `config.ini`：内部 deviceId + uuid（仅排查用）
+    ③ `stardeskmgr --list-devices`（要求同会话 + 已登录，多数拿不到）
+    全失败 → state=PARTIAL，邮件/桌面 txt 写明「需登录 StarDesk 账号后重试」。
+
+  固定密码（无人值守的关键，默认写入）：
+    格式 8~16 位、字母+数字都要有（`a1234567` 合规；可用 CLOUDRDP_STARDESK_CODE 覆盖）。
+    写入 `customize_code`（DPAPI LocalMachine）+ `verify_type=2`（仅自定义码）+
+    `enable_remote=1`（允许远程支持），然后重启 StarDeskService 生效。
 
   安装策略（分层，全部 fail-soft）：
-    ① 已装且版本 >= 1.4？ → 直接用（1.4+ 才有 CLI / 稳定设备身份）
+    ① 已装且版本 >= 1.4？ → 直接用（1.4+ 才有 CLI / 稳定 ini 布局）
     ② 下载官方 1.4.2 直链 → NSIS `/S` → 轮询 exe 版本号变化
     ③ winget 兜底（版本老，会被强制升级，仅作最后手段）
-    ④ 在交互会话拉起主程序（PsExec -i <console session>），等它生成 user_info.ini
+    ④ 在交互会话拉起主程序（PsExec -i <console session>），等它生成 ini
 
 .NOTES
   环境变量：
     CLOUDRDP_SYS_DIR          系统目录（日志 / 状态 JSON），默认 D:\cloudrdp-sys
     CLOUDRDP_STARDESK_URL     覆盖安装包直链（默认官方 1.4.2）
+    CLOUDRDP_STARDESK_CODE    固定密码（默认 a1234567；8~16 位含字母数字）
     CLOUDRDP_STARDESK_MACHINE 机器标识覆盖（mail-test 单跑用）
     RDP_USERNAME              被控账户（默认 a）
     MAIL_*                    与 0e 步同一套 SMTP（默认不发信，0e 合并；-Mail 才单独发）
@@ -63,6 +81,10 @@ param(
                               else { 'https://dl.stardesk.net/StarDesk_Setup_1.4.2.9048_0728184956_webcoop.exe' }),
     # 等主程序生成 user_info.ini 的上限（秒）
     [int]$ProbeSeconds  = 60,
+    # ★ 固定密码（无人值守的关键）：8~16 位、字母+数字都要有。
+    #   写入 remote_assist_code.ini 的 customize_code（DPAPI LocalMachine 加密）
+    #   + verify_type=2（仅自定义码），与 UU远程 的 CLI `-c` 等价。
+    [string]$CustomCode = $(if ($env:CLOUDRDP_STARDESK_CODE) { [string]$env:CLOUDRDP_STARDESK_CODE } else { 'a1234567' }),
     [switch]$SkipInstall,
     [switch]$NoSetCode,
     [switch]$NoMail,
@@ -317,27 +339,141 @@ function Read-IniValue([string]$File, [string]$Key) {
 }
 
 function Get-StarDeskIdentityFromIni {
-    $dev = ''
-    $uuid = ''
+    $numId  = ''   # ★ 界面 Device ID：纯数字（实测 8~9 位），来自 remote_assist_code.ini 的 id
+    $dev    = ''   # 内部 deviceId：16 位字母数字（服务端标识，不是给用户输入的）
+    $uuid   = ''
+    $code   = ''   # 固定密码（DPAPI 密文，本机可解）
+    $verifyType = ''
     $hit = ''
     foreach ($d in (Get-StarDeskIniPaths)) {
         if (-not (Test-Path -LiteralPath $d -ErrorAction SilentlyContinue)) { continue }
+
+        # ★ remote_assist_code.ini 才是「远程支持」凭据所在（与 UU远程 同源同结构）
+        $ac = Join-Path $d 'remote_assist_code.ini'
+        if (Test-Path $ac) {
+            if (-not $numId) {
+                # 纯数字设备码：优先 id，其次 assist_id
+                foreach ($k in @('id', 'assist_id', 'assistId')) {
+                    $v = Read-IniValue $ac $k
+                    if ($v -match '^\d{6,12}$') { $numId = $v; $hit = $ac; break }
+                }
+            }
+            if (-not $code) {
+                foreach ($k in @('customize_code', 'customizeCode', 'customCode', 'code', 'verify_code')) {
+                    $v = Read-IniValue $ac $k
+                    if ($v) { $code = $v; if (-not $hit) { $hit = $ac }; break }
+                }
+            }
+            if (-not $verifyType) { $verifyType = Read-IniValue $ac 'verify_type' }
+        }
+
         $ui = Join-Path $d 'user_info.ini'
-        $cf = Join-Path $d 'config.ini'
         if (-not $dev -and (Test-Path $ui)) {
             $v = Read-IniValue $ui 'deviceId'
-            if ($v) { $dev = $v; $hit = $ui }
+            if ($v) { $dev = $v; if (-not $hit) { $hit = $ui } }
         }
+        $cf = Join-Path $d 'config.ini'
         if (-not $uuid -and (Test-Path $cf)) {
             $v = Read-IniValue $cf 'uuid'
             if ($v) { $uuid = $v; if (-not $hit) { $hit = $cf } }
         }
     }
-    if ($dev -or $uuid) {
-        Log ("ini 命中: deviceId=$dev uuid=$uuid path=$hit")
-        return [ordered]@{ deviceId = $dev; uuid = $uuid; path = $hit; source = 'ini' }
+    if ($numId -or $dev -or $uuid -or $code) {
+        Log ("ini 命中: numId=$numId deviceId=$dev uuid=$uuid codeLen=$($code.Length) verifyType=$verifyType path=$hit")
+        return [ordered]@{
+            numberId   = $numId
+            deviceId   = $dev
+            uuid       = $uuid
+            code       = $code
+            verifyType = $verifyType
+            path       = $hit
+            source     = 'ini'
+        }
     }
     return $null
+}
+
+# ---------------------------------------------------------------- 固定密码：写 remote_assist_code.ini
+# ★ 为什么直接写 ini 而不是调 CLI：StarDesk 1.4.2 的 stardeskmgr 只有 term 子命令，
+#   没有 set-password；而 UU远程（同源）的官方做法就是 CLI `-c` 写 customize_code，
+#   本质同样是改 remote_assist_code.ini。这里用同款结构 + DPAPI 加密，等价且不依赖 IPC。
+function Protect-StarDeskCode([string]$Plain) {
+    try { Add-Type -AssemblyName System.Security -ErrorAction SilentlyContinue } catch { }
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Plain)
+    # LocalMachine 作用域：服务（SYSTEM）与用户会话都能解 —— 跨账户必需
+    $enc = [System.Security.Cryptography.ProtectedData]::Protect(
+        $bytes, $null, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)
+    return [Convert]::ToBase64String($enc)
+}
+
+function Set-StarDeskFixedCode([string]$Code) {
+    if ([string]::IsNullOrWhiteSpace($Code)) { return [ordered]@{ ok = $false; note = '固定密码为空' } }
+    # 格式硬约束（UU远程 客户端校验同款）：8~16 位，字母+数字都要有
+    if ($Code -notmatch '^[A-Za-z0-9]{8,16}$' -or $Code -notmatch '[A-Za-z]' -or $Code -notmatch '\d') {
+        return [ordered]@{ ok = $false; note = "格式不合规（需 8~16 位、字母+数字）：$Code" }
+    }
+    $dir = $null
+    foreach ($d in (Get-StarDeskIniPaths)) {
+        if (Test-Path -LiteralPath $d -ErrorAction SilentlyContinue) { $dir = $d; break }
+    }
+    if (-not $dir) {
+        $dir = Join-Path $env:PROGRAMDATA 'StarDesk'
+        New-Item -ItemType Directory -Force -Path $dir -ErrorAction SilentlyContinue | Out-Null
+    }
+    $ini = Join-Path $dir 'remote_assist_code.ini'
+    try {
+        $enc = Protect-StarDeskCode $Code
+        $now = [int][double]::Parse((Get-Date -UFormat %s))
+        # 保留已有 id / 其它键，只覆盖与「固定密码」相关的
+        $exist = @{}
+        if (Test-Path $ini) {
+            foreach ($ln in (Get-Content -LiteralPath $ini -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+                $s = ([string]$ln).Trim()
+                if (-not $s -or $s.StartsWith('[') -or $s.StartsWith(';') -or $s.StartsWith('#')) { continue }
+                $i = $s.IndexOf('='); if ($i -le 0) { continue }
+                $exist[$s.Substring(0, $i).Trim()] = $s.Substring($i + 1).Trim()
+            }
+        }
+        $out = [ordered]@{
+            'id'                        = [string]$exist['id']
+            'code'                      = [string]$exist['code']
+            'refresh_type'              = '0'
+            'last_refresh_time'         = [string]$now
+            'enable_remote'             = '1'
+            'customize_code'            = $enc
+            'verify_type'               = '2'
+            'connect_type'              = '0'
+            'has_code'                  = '1'
+            'remote_assist_entropy'     = [string]$exist['remote_assist_entropy']
+            'remote_assist_entropy_version' = '1'
+        }
+        $lines = @('[remote_assist_code]')
+        foreach ($k in $out.Keys) { $lines += ("{0}={1}" -f $k, $out[$k]) }
+        $lines -join "`r`n" | Out-File -LiteralPath $ini -Encoding UTF8 -Force
+        Log ("固定密码已写入: $ini (DPAPI LocalMachine, verify_type=2 仅自定义码)")
+        return [ordered]@{ ok = $true; note = '已写入（DPAPI + verify_type=2）'; path = $ini; encrypted = $enc }
+    } catch {
+        return [ordered]@{ ok = $false; note = ('写入失败: ' + $_.Exception.Message) }
+    }
+}
+
+# 解回明文（只为自检；DPAPI LocalMachine 在本机同一台机器上可解）
+function Unprotect-StarDeskCode([string]$Cipher) {
+    if ([string]::IsNullOrWhiteSpace($Cipher)) { return '' }
+    if ($Cipher -match '^[A-Za-z0-9]{8,16}$') { return $Cipher }   # 已是明文
+    try {
+        Add-Type -AssemblyName System.Security -ErrorAction SilentlyContinue
+        $raw = [Convert]::FromBase64String($Cipher)
+        foreach ($scope in @('LocalMachine', 'CurrentUser')) {
+            try {
+                $sc = [System.Security.Cryptography.DataProtectionScope]::$scope
+                $dec = [System.Security.Cryptography.ProtectedData]::Unprotect($raw, $null, $sc)
+                $txt = [System.Text.Encoding]::UTF8.GetString($dec).Trim([char]0).Trim()
+                if ($txt) { return $txt }
+            } catch { }
+        }
+    } catch { }
+    return ''
 }
 
 # ---------------------------------------------------------------- ② CLI 兜底
@@ -351,7 +487,10 @@ function Get-StarDeskIdentityFromCli([string]$Exe) {
             # 输出形如：name  device_id  online —— 抠 8~24 位字母数字
             $m = [regex]::Match($r, '(?m)^\s*\S.*?\s+([A-Za-z0-9]{8,24})\s+\S')
             if ($m.Success) {
-                return [ordered]@{ deviceId = $m.Groups[1].Value; uuid = ''; path = $cli; source = 'cli' }
+                return [ordered]@{
+                    numberId = ''; deviceId = $m.Groups[1].Value; uuid = ''
+                    code = ''; verifyType = ''; path = $cli; source = 'cli'
+                }
             }
         }
     } catch { Log ("CLI 异常: " + $_.Exception.Message) }
@@ -360,23 +499,25 @@ function Get-StarDeskIdentityFromCli([string]$Exe) {
 
 # ---------------------------------------------------------------- 三级串联
 function Get-StarDeskIdentity([string]$Exe) {
-    if ($NoSetCode) { return [ordered]@{ deviceId = ''; uuid = ''; path = ''; source = 'skipped' } }
+    if ($NoSetCode) {
+        return [ordered]@{ numberId = ''; deviceId = ''; uuid = ''; code = ''; verifyType = ''; path = ''; source = 'skipped' }
+    }
 
-    # 等主程序写出 user_info.ini（它刚被拉起时可能还没落盘）
+    # 等主程序写出 ini（它刚被拉起时可能还没落盘）
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.Elapsed.TotalSeconds -lt $ProbeSeconds) {
         $r = Get-StarDeskIdentityFromIni
-        if ($r -and $r.deviceId) { Say ("取设备 ID 成功（ini）: " + $r.path); return $r }
+        if ($r -and ($r.numberId -or $r.deviceId)) { Say ("取设备身份成功（ini）: " + $r.path); return $r }
         Start-Sleep -Seconds 3
     }
     $r = Get-StarDeskIdentityFromIni
-    if ($r) { Say ("取设备身份（仅 uuid）: " + $r.path); return $r }
+    if ($r) { Say ("取设备身份（部分）: " + $r.path); return $r }
 
     if ($Exe) {
         $r2 = Get-StarDeskIdentityFromCli $Exe
-        if ($r2 -and $r2.deviceId) { Say '取设备 ID 成功（CLI）'; return $r2 }
+        if ($r2 -and $r2.deviceId) { Say '取设备身份成功（CLI）'; return $r2 }
     }
-    return [ordered]@{ deviceId = ''; uuid = ''; path = ''; source = 'none' }
+    return [ordered]@{ numberId = ''; deviceId = ''; uuid = ''; code = ''; verifyType = ''; path = ''; source = 'none' }
 }
 
 # ---------------------------------------------------------------- 主流程
@@ -386,12 +527,15 @@ $machineLabel = if ($machineOverride) { $machineOverride } else { "$rdpUser ($($
 
 $install = Install-StarDesk
 $exe = [string]$install.exe
+$numberId = ''
 $deviceId = ''
 $uuid = ''
+$fixedCode = ''
 $codeSource = 'none'
 $configPath = ''
 $version = ''
 $sessionId = 0
+$codeSet = [ordered]@{ ok = $false; note = '未执行' }
 
 if ($exe) {
     $version = Get-StarDeskVersion $exe
@@ -399,19 +543,33 @@ if ($exe) {
     if (-not $DryRun) {
         $sessionId = Start-StarDeskInteractive -Exe $exe
         $ident  = Get-StarDeskIdentity -Exe $exe
+        $numberId   = [string]$ident.numberId
         $deviceId   = [string]$ident.deviceId
         $uuid       = [string]$ident.uuid
         $codeSource = [string]$ident.source
         $configPath = [string]$ident.path
+
+        # ★ 固定密码：写了就用固定码（无人值守的关键）
+        if (-not $NoSetCode) {
+            $codeSet = Set-StarDeskFixedCode -Code $CustomCode
+            Say ("固定密码设置：" + $(if ($codeSet.ok) { 'OK' } else { 'FAIL' }) + "（$($codeSet.note)）")
+        } else {
+            $codeSet = [ordered]@{ ok = $false; note = '已跳过（NoSetCode）' }
+        }
+        # 固定密码优先用我们设的那个（已知明文），其次解 ini 里的密文
+        $fixedCode = if ($codeSet.ok) { $CustomCode } else { Unprotect-StarDeskCode $ident.code }
+        if ($fixedCode) { $codeSource = if ($codeSet.ok) { 'custom' } else { 'ini-dpapi' } }
     }
 } else {
     Warn ("StarDesk 不可用: " + $install.note)
 }
 
-# 设备 ID 有了就算 OK（StarDesk 没有固定密码，验证码要人工看）
-$state = if ($exe -and $deviceId) { 'OK' }
-         elseif ($exe)           { 'PARTIAL' }
-         else                    { 'FAIL' }
+# 判定：有「界面可输入的设备 ID」+ 有固定密码 = OK
+#   ★ 注意 deviceId（16 位字母数字）是内部标识，用户输不进去；界面只收纯数字 numberId。
+$state = if ($exe -and $numberId -and $fixedCode) { 'OK' }
+         elseif ($exe -and $fixedCode)            { 'PARTIAL' }   # 有密码但缺数字 ID（未登录账号）
+         elseif ($exe)                            { 'PARTIAL' }
+         else                                     { 'FAIL' }
 
 # ---------------------------------------------------------------- 打印
 Write-Host ""
@@ -420,19 +578,21 @@ Write-Host "  StarDesk 远程控制连接信息" -ForegroundColor Cyan
 Write-Host "  账户       : $rdpUser（StarDesk 连的是控制台会话）" -ForegroundColor Cyan
 Write-Host "  机器       : $machineLabel" -ForegroundColor Cyan
 if ($mi.ip) { Write-Host "  Tailscale  : $($mi.ip)" -ForegroundColor DarkGray }
-Write-Host "  设备 ID    : $(if ($deviceId) { $deviceId } else { '(未取到)' })" -ForegroundColor Yellow
-Write-Host "  >> 怎么用：主控端装 StarDesk → 远程支持 → 输入上面的设备 ID" -ForegroundColor Magenta
-Write-Host "  >> 验证码：StarDesk 没有固定密码，会话级验证码需在机器上打开 StarDesk 查看" -ForegroundColor DarkGray
+Write-Host "  设备 ID    : $(if ($numberId) { $numberId } else { '(未取到：需登录 StarDesk 账号)' })" -ForegroundColor Yellow
+Write-Host "  固定密码   : $(if ($fixedCode) { $fixedCode } else { '(未设置)' })" -ForegroundColor Yellow
+Write-Host "  >> 怎么用：主控端装 StarDesk → 远程支持 → 输入「设备 ID + 固定密码」" -ForegroundColor Magenta
+if ($deviceId) { Write-Host "  内部设备码 : $deviceId（服务端标识，用户不用输）" -ForegroundColor DarkGray }
 Write-Host "  取码来源   : $codeSource $(if ($configPath) { "（$configPath）" })" -ForegroundColor DarkGray
 if ($uuid) { Write-Host "  uuid       : $uuid" -ForegroundColor DarkGray }
 Write-Host "  版本       : $version" -ForegroundColor DarkGray
 Write-Host "  会话       : $sessionId" -ForegroundColor DarkGray
 Write-Host "  安装       : $($install.note)"
+Write-Host "  固定密码   : $($codeSet.note)" -ForegroundColor DarkGray
 Write-Host "  状态       : $state" -ForegroundColor $(if ($state -eq 'OK') { 'Green' } elseif ($state -eq 'PARTIAL') { 'Yellow' } else { 'Red' })
 Write-Host "==========================================" -ForegroundColor Green
 Write-Host ""
 
-Log ("state=$state account=$rdpUser machine=$machineLabel deviceId=$deviceId uuid=$uuid codeSource=$codeSource version=$version session=$sessionId install=$($install.note)")
+Log ("state=$state account=$rdpUser machine=$machineLabel numberId=$numberId deviceId=$deviceId uuid=$uuid fixedCode=$fixedCode codeSource=$codeSource version=$version session=$sessionId install=$($install.note) codeSet=$($codeSet.note)")
 Write-Status ([ordered]@{
     state            = $state
     account          = $rdpUser
@@ -440,9 +600,13 @@ Write-Status ([ordered]@{
     machineName      = $mi.name
     machineIp        = $mi.ip
     machineSource    = $mi.source
+    numberId         = $numberId
     deviceId         = $deviceId
     uuid             = $uuid
-    verificationCode = ''
+    password         = $fixedCode
+    verificationCode = $fixedCode
+    passwordSet      = [bool]$codeSet.ok
+    passwordNote     = $codeSet.note
     codeSource       = $codeSource
     configPath       = $configPath
     version          = $version
@@ -456,25 +620,29 @@ Set-GhEnv "STARDESK_REMOTE=$state"
 Set-GhEnv "STARDESK_ACCOUNT=$rdpUser"
 if ($machineLabel) { Set-GhEnv "STARDESK_MACHINE=$machineLabel" }
 if ($mi.ip)        { Set-GhEnv "STARDESK_TS_IP=$($mi.ip)" }
-if ($deviceId)     { Set-GhEnv "STARDESK_DEVICE=$deviceId" }
+if ($numberId)     { Set-GhEnv "STARDESK_DEVICE=$numberId" }
+if ($deviceId)     { Set-GhEnv "STARDESK_DEVICE_LONG=$deviceId" }
 if ($uuid)         { Set-GhEnv "STARDESK_UUID=$uuid" }
+if ($fixedCode)    { Set-GhEnv "STARDESK_CODE=$fixedCode" }
 Set-GhEnv "STARDESK_CODE_SOURCE=$codeSource"
 
 # ---------------------------------------------------------------- 桌面 / 状态目录文本
 try {
     $infoLines = @(
-        "StarDesk 远程控制连接信息（设备 ID）"
+        "StarDesk 远程控制连接信息（设备 ID + 固定密码）"
         ""
         "  账户      : $rdpUser"
         "  机器      : $machineLabel"
-        "  设备 ID   : $(if ($deviceId) { $deviceId } else { '(未取到)' })"
+        "  设备 ID   : $(if ($numberId) { $numberId } else { '(未取到 —— 需登录 StarDesk 账号)' })"
+        "  固定密码  : $(if ($fixedCode) { $fixedCode } else { '(未设置)' })"
         ""
-        "怎么连：主控端装 StarDesk → 远程支持 → 输入上面的「设备 ID」。"
-        "验证码：StarDesk 没有固定密码；会话级验证码请在机器上打开 StarDesk 查看。"
+        "怎么连：主控端装 StarDesk → 远程支持 → 输入上面的「设备 ID」+「固定密码」。"
+        if (-not $numberId) { "注意：数字设备 ID 需要 StarDesk 登录账号后才会下发；固定密码已就绪。" }
         ""
         "  ── 以下为排查信息，连接不需要 ──"
         "  运行器名 : $env:COMPUTERNAME（云机每次开机都变，别记它）"
         "  Tailscale: $($mi.ip)"
+        "  内部设备码: $deviceId（服务端标识，用户不用输）"
         "  取码来源 : $codeSource"
         "  配置文件 : $configPath"
         "  uuid     : $uuid"
@@ -482,6 +650,7 @@ try {
         "  会话     : $sessionId"
         "  状态     : $state"
         "  安装     : $($install.note)"
+        "  固定密码 : $($codeSet.note)"
         ""
         "（本文件由开机流程 0c1 步自动生成）"
     )
@@ -511,10 +680,10 @@ else {
         ''
         "  机器      : $machineLabel"
         "  Tailscale : $($mi.ip)"
-        "  设备 ID   : $(if ($deviceId) { $deviceId } else { '(未取到)' })"
+        "  设备 ID   : $(if ($numberId) { $numberId } else { '(未取到 —— 需登录 StarDesk 账号)' })"
+        "  固定密码  : $(if ($fixedCode) { $fixedCode } else { '(未设置)' })"
         ''
-        '怎么连：装 StarDesk 客户端 → 远程支持 → 输入「设备 ID」。'
-        '验证码：StarDesk 没有固定密码，会话级验证码需在机器上打开 StarDesk 查看。'
+        '怎么连：装 StarDesk 客户端 → 远程支持 → 输入「设备 ID」+「固定密码」。'
         ''
         '-- 由 GitHub Actions 自动发送'
     )
