@@ -113,7 +113,7 @@ jobs:
           if ('${{ inputs.dry_run }}' -eq 'true') { $h.DryRun = $true }
           .\scripts\send-connection-mail.ps1 @h
 
-      - name: 0c1 连接信息 + 发信（单跑）
+      - name: 0c1 StarDesk 连接信息 + 发信（单跑）
         if: ${{ inputs.conn_ip == '' }}
         shell: pwsh
         run: |
@@ -121,10 +121,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$sys\_state" | Out-Null
           $env:CLOUDRDP_SYS_DIR = $sys
           # ⚠️ 同上：哈希表 splat，别用数组 splat（数组是位置绑定 → -LogPath 会被当位置值）。
-          $h = @{ LogPath = "$sys\_state\rustdesk.log"; Mail = $true }   # -Mail：默认不发，单测要发
+          # input 名 install_uu 是历史遗留（UU 时代），语义就是「真装还是只读现有信息」，
+          # 改了会牵动所有调用方，这里只换脚本体。
+          $h = @{ LogPath = "$sys\_state\stardesk.log"; Mail = $true }   # -Mail：默认不发，单测要发
           if ('${{ inputs.install_uu }}' -ne 'true') { $h.SkipInstall = $true }
           if ('${{ inputs.dry_run }}' -eq 'true')    { $h.DryRun = $true }
-          .\scripts\install-rustdesk.ps1 @h
+          .\scripts\install-stardesk.ps1 @h
 
       - name: 回显状态与 SMTP 对话（Actions 日志里直接看）
         if: always()
@@ -132,6 +134,7 @@ jobs:
         run: |
           $sys = 'D:\cloudrdp-sys'
           foreach ($f in @("$sys\_state\uu-remote.log", "$sys\_state\uu-remote.json",
+                           "$sys\_state\stardesk.log", "$sys\_state\stardesk.json",
                            "$sys\_state\connmail.log")) {
             if (Test-Path -LiteralPath $f) { "===== $f ====="; Get-Content -LiteralPath $f -Raw }
           }

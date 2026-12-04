@@ -337,18 +337,21 @@ jobs:
 
           # 「可连」时刻：供 0d 打印拿到 IP 的耗时、13 打印就绪总耗时
           (Get-Date).ToUniversalTime().ToString('o') | Out-File (Join-Path $env:CLOUDRDP_SYS_DIR '_state\rdp-ready-at.txt') -Encoding ascii
-      # ---------------------------------------------------------------- 备用远程通道：RustDesk（替代收费的 UU远程）
-      # 为什么要这一步（Tailscale 之后）：
-      #   Tailscale 负责异地组网（100.x 虚拟地址 + NAT 打洞 + DERP 兜底）；
-      #   RustDesk 只负责画面和控制，开「允许 IP 直接访问」后主控端用 100.x IP 直连，
-      #   画面走 Tailscale WireGuard，不经 RustDesk 官方中继服务器（教程核心）。
-      # 直连判断：tailscale ping <目标>，看到 100.x 地址=直连，看到 DERP=中继（会卡）。
+      # ---------------------------------------------------------------- 备用远程通道：StarDesk（替代收费的 UU远程）
+      # 为什么是这一步（Tailscale 之后）：StarDesk 的 Remote Assist 与 UU远程 同款 ——
+      #   主机开「远程支持 → 开始会话」，把「设备 ID + 验证码」给主控端输入即可连，
+      #   不需要两边登录同一账号，也不依赖 Tailscale 直连（走 StarDesk 官方通道即可）。
+      # ★ 与上一代远程方案的关键差异（改这段前必读）：
+      #   1) StarDesk 没有公开 CLI，取不到 --get-id / --password 这种入口；
+      #   2) 没有「固定密码」，验证码是**会话级/一次性**的，重启 StarDesk 就重生成；
+      #   3) 所以脚本用三级降级取码：配置探测 → 剪贴板「复制」按钮 → UIA 控件树；
+      #      全失败也只是 PARTIAL（邮件里写明「到机器上打开 StarDesk 查看」），不阻断开机。
       # UU远程已收费 → 它的安装延后到第 10 步「和云盘数据一起恢复」，这里不再装。
       # 装不上 / 发信失败都不阻断开机：脚本永远 exit 0（continue-on-error 再兜一层）。
       # 复用 0e 步同一套 MAIL_*（未配置则自动跳过发信，连接信息仍在日志明文打印）。
-      - name: 0c1. 安装 RustDesk（备用远程通道）+ 打印/邮件连接信息
+      - name: 0c1. 安装 StarDesk（备用远程通道）+ 打印/邮件连接信息
         continue-on-error: true
-        timeout-minutes: 25           # SYSTEM 跑脚本：下载安装约 9 分钟 + 等待上限 15 分钟
+        timeout-minutes: 25           # SYSTEM 跑脚本：winget 安装最长 15 分钟 + 取码/等待余量
         shell: pwsh
         env:
           MAIL_SMTP_HOST: ${{ secrets.MAIL_SMTP_HOST }}
@@ -360,34 +363,45 @@ jobs:
           MAIL_FROM_NAME: ${{ secrets.MAIL_FROM_NAME }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           MAIL_CC: ${{ secrets.MAIL_CC }}
-          # RustDesk 固定密码（8~16 位、字母+数字都要有）。仓库变量没设就用脚本默认 a1234567。
-          CLOUDRDP_RUSTDESK_CODE: ${{ vars.CLOUDRDP_RUSTDESK_CODE }}
+          # 官方安装包直链（可选）：winget 装不上时兜底；未文档化，留空则只走 winget。
+          CLOUDRDP_STARDESK_URL: ${{ vars.CLOUDRDP_STARDESK_URL }}
         run: |
-          # ★ 必须以 SYSTEM 运行脚本：RustDesk 服务跑在 LocalService，密码/设备 ID 只能写进
-          #   服务级配置（C:\Windows\ServiceProfiles\LocalService\...\RustDesk2.toml）；
-          #   runneradmin 直接调 CLI 会读空的用户配置被跳过（日志：Empty source config, skipped）。
-          #   真机 2026-12-03 实测：脚本内部再嵌套建 SYSTEM 任务，在 GHA 的 job object 里起不来，
-          #   白等满 20 分钟超时；把 SYSTEM 提到 step 层 → 脚本内直调，7 秒完成。
-          # 开关：仓库里设 CLOUDRDP_RUSTDESK_INSTALL=0 可只读现有信息、不装（排查用）。
-          $rdScript = Join-Path $env:GITHUB_WORKSPACE 'scripts\install-rustdesk.ps1'
-          $rdOut    = Join-Path $env:RUNNER_TEMP 'rd-0c1.out'
-          $rdWrap   = Join-Path $env:RUNNER_TEMP 'rd-0c1-wrap.ps1'
-          Remove-Item $rdOut, $rdWrap -Force -ErrorAction SilentlyContinue
+          # ★ 为什么用 SYSTEM 跑：StarDesk 默认 per-machine 安装到 %LOCALAPPDATA%\Programs，
+          #   runneradmin 的 LOCALAPPDATA 与被控账户 a 的不是一份；SYSTEM 装到 Program Files /
+          #   公共位置后，a 会话里也能拉起同一份程序，UIA 探测才拿得到窗口。
+          #   真机 2026-12-03 教训：脚本内部再嵌套建 SYSTEM 任务，在 GHA 的
+          #   job object 里起不来，白等满 20 分钟超时；把 SYSTEM 提到 step 层 → 脚本内直调才稳。
+          # ★★ 必须显式透传环境变量：SYSTEM 计划任务**不继承** step 的 env，
+          #   否则 $env:CLOUDRDP_SYS_DIR / $env:GITHUB_ENV / $env:CLOUDRDP_STARDESK_URL /
+          #   $env:MAIL_TO 全是空 → 状态 JSON 写到 C:\ 根、STARDESK_* 透出静默失效、
+          #   直链兜底和单独发信都拿不到配置。
+          # 开关：仓库里设 CLOUDRDP_STARDESK_INSTALL=0 可只读现有信息、不装（排查用）。
+          $sdScript = Join-Path $env:GITHUB_WORKSPACE 'scripts\install-stardesk.ps1'
+          $sdOut    = Join-Path $env:RUNNER_TEMP 'sd-0c1.out'
+          $sdWrap   = Join-Path $env:RUNNER_TEMP 'sd-0c1-wrap.ps1'
+          Remove-Item $sdOut, $sdWrap -Force -ErrorAction SilentlyContinue
           @(
             '$ErrorActionPreference = "Continue"'
-            ("& `"" + $rdScript + "`" -LogPath `"" + (Join-Path $env:CLOUDRDP_SYS_DIR '_state\rustdesk.log') + "`" *> `"" + $rdOut + "`"")
-            ('"EXIT=$LASTEXITCODE" | Out-File -FilePath "' + $rdOut + '" -Append -Encoding utf8')
-          ) | Out-File -LiteralPath $rdWrap -Encoding UTF8
-          $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -File "' + $rdWrap + '"')
+            ('$env:CLOUDRDP_SYS_DIR = "' + [string]$env:CLOUDRDP_SYS_DIR + '"')
+            ('$env:CLOUDRDP_DATA_DIR = "' + [string]$env:CLOUDRDP_DATA_DIR + '"')
+            ('$env:CLOUDRDP_STARDESK_URL = "' + [string]$env:CLOUDRDP_STARDESK_URL + '"')
+            ('$env:GITHUB_ENV = "' + [string]$env:GITHUB_ENV + '"')
+            ('$env:RDP_USERNAME = "' + [string]$env:RDP_USERNAME + '"')
+            ('$env:MAIL_TO = "' + [string]$env:MAIL_TO + '"')
+            ("& `"" + $sdScript + "`" -LogPath `"" + (Join-Path $env:CLOUDRDP_SYS_DIR '_state\stardesk.log') + "`" *> `"" + $sdOut + "`"")
+            ('"EXIT=$LASTEXITCODE" | Out-File -FilePath "' + $sdOut + '" -Append -Encoding utf8')
+          ) | Out-File -LiteralPath $sdWrap -Encoding UTF8
+          $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -File "' + $sdWrap + '"')
           $pri = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-          Register-ScheduledTask -TaskName 'CloudRDP-RustDesk-0c1' -Action $act -Principal $pri -Force | Out-Null
-          Start-ScheduledTask -TaskName 'CloudRDP-RustDesk-0c1'
+          Register-ScheduledTask -TaskName 'CloudRDP-StarDesk-0c1' -Action $act -Principal $pri -Force | Out-Null
+          Start-ScheduledTask -TaskName 'CloudRDP-StarDesk-0c1'
           # ★ 等待条件是包装脚本末尾的 EXIT= 完成标记（*> 重定向在任务一启动就建空文件，
-          #   只判 Test-Path 会 6 秒误判完成 → 0e 发邮件时 rustdesk.json 还没落盘，邮件缺 ID/密码。
-          $rdDone = $false
-          for ($i = 0; $i -lt 900; $i++) { Start-Sleep -Seconds 1; if ((Test-Path $rdOut) -and (Select-String -LiteralPath $rdOut -Pattern "^EXIT=" -Quiet)) { $rdDone = $true; break } }
-          Unregister-ScheduledTask -TaskName 'CloudRDP-RustDesk-0c1' -Confirm:$false -ErrorAction SilentlyContinue
-          if (Test-Path $rdOut) { Get-Content -LiteralPath $rdOut } else { Write-Host '[0c1] SYSTEM 任务未产出输出（已到等待上限）' }
+          #   只判 Test-Path 会 6 秒误判完成 → 0e 发邮件时 stardesk.json 还没落盘，邮件缺 ID/验证码。
+          #   上限 1380s 与 timeout-minutes(25) 对齐，避免 step 先超时把任务 Unregister 掉。
+          $sdDone = $false
+          for ($i = 0; $i -lt 1380; $i++) { Start-Sleep -Seconds 1; if ((Test-Path $sdOut) -and (Select-String -LiteralPath $sdOut -Pattern "^EXIT=" -Quiet)) { $sdDone = $true; break } }
+          Unregister-ScheduledTask -TaskName 'CloudRDP-StarDesk-0c1' -Confirm:$false -ErrorAction SilentlyContinue
+          if (Test-Path $sdOut) { Get-Content -LiteralPath $sdOut } else { Write-Host '[0c1] SYSTEM 任务未产出输出（已到等待上限）' }
       - name: 0b2. 会话归属校正（控制台交给 a）+ 装 SYSTEM 交接任务 + 桌面「切到 UU远程」快捷方式 + 无感自动交接
         shell: pwsh
         run: |

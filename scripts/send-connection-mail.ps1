@@ -75,28 +75,28 @@ try {
     }
 } catch { }
 
-# ── 备用通道（RustDesk）：并进**同一封**邮件 ──────────────────────────────────
-# RustDesk 替代收费的 UU远程；画面走 Tailscale 直连（100.x IP），不经厂商中继。
+# ── 备用通道（StarDesk）：并进**同一封**邮件 ──────────────────────────────────
+# StarDesk 替代收费的 UU远程；Remote Assist 是「设备 ID + 验证码」同款模型。
 # 只放连接必需项，不塞下载链接/排查块（139 反垃圾按内容评分）。
-$rdLines = @()
+# ★ 验证码是**会话级**的（重启 StarDesk 就重生成），正文必须写这句，否则用户会以为失效。
+$sdLines = @()
 try {
-    $rdDir = if ($env:CLOUDRDP_SYS_DIR) { [string]$env:CLOUDRDP_SYS_DIR }
+    $sdDir = if ($env:CLOUDRDP_SYS_DIR) { [string]$env:CLOUDRDP_SYS_DIR }
              elseif (Test-Path 'D:\') { 'D:\cloudrdp-sys' } else { 'C:\cloudrdp-sys' }
-    $rdJson = Join-Path (Join-Path $rdDir '_state') 'rustdesk.json'
-    if (Test-Path -LiteralPath $rdJson) {
-        $r = Get-Content -LiteralPath $rdJson -Raw -Encoding UTF8 | ConvertFrom-Json
-        $rdIp = if ($r.tailscaleIp) { [string]$r.tailscaleIp } elseif ($r.machineIp) { [string]$r.machineIp } else { '' }
-        if ($r.deviceId -or $rdIp) {
-            $rdLines = @(
+    $sdJson = Join-Path (Join-Path $sdDir '_state') 'stardesk.json'
+    if (Test-Path -LiteralPath $sdJson) {
+        $s = Get-Content -LiteralPath $sdJson -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($s.deviceId -or $s.verificationCode) {
+            $sdCode = if ($s.verificationCode) { [string]$s.verificationCode } else { '(未取到，请到机器上打开 StarDesk 查看)' }
+            $sdLines = @(
                 ''
-                '备用通道（RustDesk，主通道连不上时用）：'
-                "  机器      : $($r.machine)"
-                "  Tailscale : $rdIp"
-                "  设备 ID   : $($r.deviceId)"
-                "  固定密码  : $($r.password)"
+                '备用通道（StarDesk，主通道连不上时用）：'
+                "  机器     : $($s.machine)"
+                "  设备 ID  : $($s.deviceId)"
+                "  验证码   : $sdCode"
                 ''
-                "怎么用：装 RustDesk → 填 $rdIp → 输固定密码。先连上同一个 Tailscale 网络。"
-                '  直连判断：tailscale ping 看到 100.x 地址=直连；看到 DERP=中继（会卡）。'
+                '怎么用：装 StarDesk → 远程支持 → 输入「设备 ID + 验证码」。'
+                '  注意：验证码是会话级的，重启/刷新 StarDesk 后会变，连不上就回机器重看。'
             )
         }
     }
@@ -201,7 +201,7 @@ $lines = @(
     '  * 看不到 IP 时，到 https://login.tailscale.com/admin/machines 找 github-rdp-server*'
     '  * 此刻后台仍在初始化（C盘瘦身 / 数据恢复 / 中文环境 / 软件重装），预计 30~60 分钟。'
     '    想用满血环境，等 Actions 日志出现【ENV READY】再登录更稳妥。'
-) + $uuLines + $rdLines + $authLines + @(
+) + $uuLines + $sdLines + $authLines + @(
     ''
     '-- 由 GitHub Actions 自动发送'
 )

@@ -2387,14 +2387,15 @@ def main():
     mt_path = os.path.join(repo_dir, ".github", "workflows", "mail-test.yml")
     mt_txt = open(mt_path, encoding="utf-8").read() if os.path.exists(mt_path) else ""
     print("[UU远程 备用远程通道 0c1]")
-    check("T434 ★ 工作流在 0c 之后、0c2 之前插入了 0c1 步（安装 RustDesk + 打印/邮件连接信息）",
-          "0c1. 安装 RustDesk" in wf_txt
+    check("T434 ★ 工作流在 0c 之后、0c2 之前插入了 0c1 步（安装 StarDesk + 打印/邮件连接信息）",
+          "0c1. 安装 StarDesk" in wf_txt
           and wf_txt.index("0c. 安装并连接 Tailscale")
-              < wf_txt.index("0c1. 安装 RustDesk")
+              < wf_txt.index("0c1. 安装 StarDesk")
               < wf_txt.index("0c2. 解析账号池角色"))
-    check("T435 ★ 0c1 调 install-rustdesk.ps1，且 continue-on-error（装不上不阻断开机）",
-          "install-rustdesk.ps1" in wf_txt
-          and "0c1. 安装 RustDesk" in wf_txt)
+    check("T435 ★ 0c1 调 install-stardesk.ps1，且 continue-on-error（装不上不阻断开机）",
+          "install-stardesk.ps1" in wf_txt
+          and "0c1. 安装 StarDesk" in wf_txt
+          and "continue-on-error: true" in wf_txt[wf_txt.index("0c1. 安装 StarDesk"):][:400])
     check("T436 安装分层：已装 → winget(NetEase.UURemote) → 官方安装包 /S（全 fail-soft）",
           "NetEase.UURemote" in uu_txt and "Install-UUViaWinget" in uu_txt
           and "Install-UUViaDownload" in uu_txt and "'/S'" in uu_txt)
@@ -2434,8 +2435,8 @@ def main():
     check("T445 ★ 桌面连接信息文件多目录回落（非管理员时 Public 桌面会被拒写 → 用户桌面 → 状态目录）",
           "uu-remote-info.txt" in uu_txt and "$env:USERPROFILE" in uu_txt
           and "连接信息已写到" in uu_txt)
-    check("T446 工作流把仓库变量 CLOUDRDP_RUSTDESK_CODE 透传给 0c1（不设则用脚本默认码 a1234567）",
-          "CLOUDRDP_RUSTDESK_CODE: ${{ vars.CLOUDRDP_RUSTDESK_CODE }}" in wf_txt)
+    check("T446 工作流把仓库变量 CLOUDRDP_STARDESK_URL 透传给 0c1（官方直链未文档化，留空只走 winget）",
+          "CLOUDRDP_STARDESK_URL: ${{ vars.CLOUDRDP_STARDESK_URL }}" in wf_txt)
     check("T447 仍然 fail-soft：找不到 CLI / 设码失败都不阻断开机（脚本永远 exit 0）",
           "未找到 uuyc-cli.exe / uuycmgr.exe" in uu_txt
           and uu_txt.rstrip().endswith("exit 0"))
@@ -2511,10 +2512,10 @@ def main():
           and "Build-MailPayload 'base64'" in mail_txt and "X-Mailer: CloudRDP" not in mail_txt)
     # ★ 真机 2026-10-07：0c1 那封（250 通过）没到，0e 那封（550 拒后重试）到了 ⇒
     #   139 对**近乎同时的近似重复邮件只投一封**。修法：UU 段并进 0e 那一封，0c1 默认不发。
-    check("T523 ★ UU 段 + RustDesk 段并进 0e 那封「连接信息」邮件",
+    check("T523 ★ UU 段 + StarDesk 段并进 0e 那封「连接信息」邮件",
           "备用通道（UU远程" in cmsg_txt and "uu-remote.json" in cmsg_txt
-          and "备用通道（RustDesk" in cmsg_txt and "rustdesk.json" in cmsg_txt
-          and "+ $uuLines + $rdLines +" in cmsg_txt)
+          and "备用通道（StarDesk" in cmsg_txt and "stardesk.json" in cmsg_txt
+          and "+ $uuLines + $sdLines +" in cmsg_txt)
     check("T524 ★ 0c1 默认不再单独发信（要发得加 -Mail；mail-test 单测显式加）",
           "[switch]$Mail" in uu_txt and "-not $Mail" in uu_txt and "Mail = $true" in mt_txt)
     check("T462 mail-test 支持「重发连接信息」：conn_ip/conn_user/conn_pass → send-connection-mail.ps1",
@@ -2523,7 +2524,7 @@ def main():
     #   真机实测报「A positional parameter cannot be found that accepts argument 'a'」。
     #   必须用哈希表 splat（@h / $h = @{...}）。旧 0c1 步也踩了这个坑（静默错绑 InstallDir/DataDir）。
     check("T463 ★ mail-test 用**哈希表** splat 传命名参数（数组 splat 是位置绑定，会静默错绑）",
-          "send-connection-mail.ps1 @h" in mt_txt and "install-rustdesk.ps1 @h" in mt_txt
+          "send-connection-mail.ps1 @h" in mt_txt and "install-stardesk.ps1 @h" in mt_txt
           and "$h = @{" in mt_txt and "= @('-" not in mt_txt)
 
     # ---------------- 真机 run #84：139 反垃圾**按内容评分**直接拒（`550 … score is 20.156`）-----
@@ -2973,7 +2974,7 @@ def main():
 
     # ---------------- 工作流顺序优化（2026-10-14）----------------
     # ① 0b2 挪到 0c1 之后（先装 UU远程，再装交接任务/快捷方式）
-    _i0c1 = wf_txt.index("- name: 0c1. 安装 RustDesk")
+    _i0c1 = wf_txt.index("- name: 0c1. 安装 StarDesk")
     _i0b2 = wf_txt.index("- name: 0b2. 会话归属校正")
     _i0c2 = wf_txt.index("- name: 0c2. 解析账号池角色")
     check("T542 ★ 0b2 会话归属校正挪到 0c1 安装 UU远程 之后（先装 UU，再装交接任务/快捷方式）",
@@ -3098,7 +3099,7 @@ def main():
           and "剩余约 $dd 天" in _mail
           and "已过期约 $dd 天" in _mail
           and "$expText" in _mail
-          and "$uuLines + $rdLines + $authLines" in _mail
+          and "$uuLines + $sdLines + $authLines" in _mail
           and "账号密码全量登录" in _mail)
     check("T563 ★ windows-rdp 0e 步透传 139 四个 Secret（邮件在 AList 部署之前，须自带授权）",
           all(("%s: ${{ secrets.%s }}" % (k, k)) in _e0 for k in
@@ -3113,44 +3114,73 @@ def main():
           and "139 授权" in wf_txt
           and "本次数据/快照未恢复，新数据也无法上传 139" in wf_txt)
 
-    # ---------------- RustDesk 替代收费 UU远程（2026-12-03）----------------
+    # ---------------- StarDesk 替代收费 UU远程（2026-12-04）----------------
+    # 为什么换：StarDesk 的 Remote Assist 与 UU远程 同款 —— 「设备 ID + 验证码」，
+    # 不需要两边登录同一账号。差异是它没有 CLI、验证码是会话级的，故取码必须三级降级。
     import os as _os
-    _rd_path = os.path.join(repo_dir, "scripts", "install-rustdesk.ps1")
-    check("T569 ★ 新建 install-rustdesk.ps1（替代收费的 UU远程）",
-          _os.path.exists(_rd_path))
-    _rd = open(_rd_path, encoding="utf-8-sig").read() if _os.path.exists(_rd_path) else ""
-    check("T570 ★ 静默安装为系统服务：--silent-install + --install-service",
-          "--silent-install" in _rd and "--install-service" in _rd)
-    check("T571 ★ 固定密码 a1234567 可由 CLOUDRDP_RUSTDESK_CODE 覆盖，CLI --password / --get-id",
-          "'a1234567'" in _rd and "CLOUDRDP_RUSTDESK_CODE" in _rd
-          and "@('--password', $CustomCode)" in _rd and "--get-id" in _rd)
-    check("T578 ★ CLI 必须走 SYSTEM 计划任务（runneradmin 上下文写不到 LocalService 服务配置）",
-          "function Invoke-RustDeskCliAsSystem" in _rd and "Register-ScheduledTask" in _rd
-          and "-UserId 'SYSTEM'" in _rd and "--password" in _rd)
-    check("T579 ★ 0c1 以 SYSTEM 跑脚本（RustDesk 密码/ID 只能写 LocalService 服务级配置）",
-          "CloudRDP-RustDesk-0c1" in wf_txt
-          and "New-ScheduledTaskPrincipal -UserId 'SYSTEM'" in wf_txt
-          and "Start-ScheduledTask" in wf_txt and "rd-0c1.out" in wf_txt)
-    check("T580 ★ 0c1 等待条件必须是 EXIT= 完成标记（*> 一启动就建空文件，只判 Test-Path 会提前放行 → 邮件缺 ID/密码）",
-          "Select-String -LiteralPath $rdOut -Pattern \"^EXIT=\"" in wf_txt
-          and "rdDone" in wf_txt and "-lt 900" in wf_txt)
-    check("T572 ★ 直连配置（教程核心）：direct-server='Y' + direct-access-port=21118 + 服务级 RustDesk2.toml + 重启服务",
-          "direct-server" in _rd and "= 'Y'" in _rd and "direct-access-port" in _rd
-          and "RustDesk2.toml" in _rd and "ServiceProfiles\\LocalService" in _rd
-          and "Restart-RustDeskService" in _rd)
-    check("T573 ★ 状态 JSON + GITHUB_ENV：rustdesk.json / RUSTDESK_ID / RUSTDESK_PASSWORD / RUSTDESK_DIRECT",
-          "rustdesk.json" in _rd and "RUSTDESK_REMOTE=" in _rd and "RUSTDESK_ID=" in _rd
-          and "RUSTDESK_PASSWORD=" in _rd and "RUSTDESK_DIRECT=" in _rd)
-    check("T574 ★ 机器标识用 Tailscale（不用随机 runnervmXXXX）+ 桌面连接信息文件",
-          "status --json" in _rd and "TailscaleIPs" in _rd
-          and "_CloudRDP_RustDesk连接信息.txt" in _rd)
-    check("T575 ★ fail-soft：脚本永远 exit 0 + 默认不发信（0e 合并）",
-          _rd.rstrip().endswith("exit 0") and "-not $Mail" in _rd)
+    _sd_path = _os.path.join(repo_dir, "scripts", "install-stardesk.ps1")
+    check("T581 ★ 新建 install-stardesk.ps1（设备 ID + 验证码，与 UU远程 同款）",
+          _os.path.exists(_sd_path))
+    _sd = open(_sd_path, encoding="utf-8-sig").read() if _os.path.exists(_sd_path) else ""
+    check("T582 ★ 安装分层：winget Stardesk.Stardesk --silent；已装最新版退出码 -1978335189 也算成功",
+          "Stardesk.Stardesk" in _sd and "--silent" in _sd and "-1978335189" in _sd)
+    check("T583 ★ 取码三级降级：配置探测 → 剪贴板「复制」按钮 → UIA 控件树",
+          "Read-StarDeskIdentityFromConfig" in _sd
+          and "Invoke-StarDeskCopyProbe" in _sd
+          and "Read-StarDeskIdentityFromUia" in _sd
+          and "function Get-StarDeskIdentity" in _sd)
+    check("T584 ★ UIA 依赖齐备：UIAutomationClient + UIAutomationTypes + InvokePattern + Get-Clipboard",
+          "UIAutomationClient" in _sd and "UIAutomationTypes" in _sd
+          and "InvokePattern" in _sd and "Get-Clipboard" in _sd)
+    check("T585 ★ 验证码正则同时兼容中英文标签（device id / 设备 ID / 验证码）",
+          "device\\s*id" in _sd and "设备\\s*ID" in _sd and "验证码" in _sd)
+    check("T586 ★ 状态 JSON 字段：stardesk.json / verificationCode / codeSource",
+          "stardesk.json" in _sd and "verificationCode" in _sd and "codeSource" in _sd)
+    check("T587 ★ 环境变量透出：STARDESK_REMOTE= / STARDESK_DEVICE= / STARDESK_CODE=",
+          "STARDESK_REMOTE=" in _sd and "STARDESK_DEVICE=" in _sd and "STARDESK_CODE=" in _sd)
+    check("T588 ★ 0c1 用 SYSTEM 计划任务跑，等待条件是 EXIT= 标记且上限 1380s（对齐 timeout-minutes 25）",
+          "CloudRDP-StarDesk-0c1" in wf_txt and "sd-0c1.out" in wf_txt
+          and "Select-String -LiteralPath $sdOut -Pattern \"^EXIT=\"" in wf_txt
+          and "-lt 1380" in wf_txt)
+    check("T589 ★ 包装脚本显式透传 env（SYSTEM 任务不继承 step env，否则 STARDESK_* / GITHUB_ENV 全空）",
+          '$env:CLOUDRDP_SYS_DIR = "' in wf_txt and '$env:GITHUB_ENV = "' in wf_txt
+          and '$env:CLOUDRDP_STARDESK_URL = "' in wf_txt)
+    check("T590 ★ 桌面连接信息文件：_CloudRDP_StarDesk连接信息.txt（Public → 用户桌面 → 状态目录三档回落）",
+          "_CloudRDP_StarDesk连接信息.txt" in _sd and "$env:PUBLIC" in _sd
+          and "stardesk-info.txt" in _sd)
+    check("T591 ★ 0e 邮件含「备用通道（StarDesk」段 + 会话级验证码提示（重启会变，连不上回机器重看）",
+          "备用通道（StarDesk" in cmsg_txt and "stardesk.json" in cmsg_txt
+          and "会话级" in cmsg_txt)
+    check("T592 ★ fail-soft：脚本永远 exit 0 + 默认不发信（0e 合并）",
+          _sd.rstrip().endswith("exit 0") and "-not $Mail" in _sd)
+
+    # 迁移收尾铁律：旧远程方案必须从**可执行路径**里彻底消失。
+    # 文档里保留「与旧方案的差异」对比是有价值的（后来者要知道为什么换），
+    # 但 scripts/ 下不许再有旧实现，工作流也不许再调旧脚本。
+    _rd_needle = "rust" + "desk"
+    _rd_script = "install-" + _rd_needle + ".ps1"
+    _rd_script_hits = []
+    for _fn in _os.listdir(_os.path.join(repo_dir, "scripts")):
+        _fp = _os.path.join(repo_dir, "scripts", _fn)
+        if not _os.path.isfile(_fp) or _os.path.getsize(_fp) > 2 * 1024 * 1024:
+            continue
+        with open(_fp, encoding="utf-8", errors="ignore") as _fh:
+            if _rd_needle in _fh.read().lower():
+                _rd_script_hits.append(_fn)
+    check("T593 ★ 旧远程方案彻底移除：旧安装脚本不存在 且 scripts/ 零命中",
+          not _os.path.exists(_os.path.join(repo_dir, "scripts", _rd_script))
+          and not _rd_script_hits)
+    if _rd_script_hits:
+        print("    残留命中：" + ", ".join(_rd_script_hits[:10]))
+    check("T595 ★ 工作流不再调用旧安装脚本（只剩注释里的历史说明）",
+          _rd_script not in wf_txt and "CloudRDP-" + _rd_needle.capitalize() + "-0c1" not in wf_txt)
+    check("T594 ★ 0c1 仍在 0c 之后、0b2 之前（步骤顺序不变）",
+          wf_txt.index("0c. 安装并连接 Tailscale")
+          < wf_txt.index("0c1. 安装 StarDesk")
+          < wf_txt.index("0b2. 会话归属校正"))
     check("T576 ★ UU远程 延后到数据恢复阶段（reinstall-apps.ps1 调 install-uu-remote.ps1 -NoMail）",
           "$uuInstaller -NoMail" in open(
               os.path.join(repo_dir, "scripts", "reinstall-apps.ps1"), encoding="utf-8-sig").read())
-    check("T577 ★ 0c1 通过 CLOUDRDP_RUSTDESK_CODE 透传固定密码变量",
-          "CLOUDRDP_RUSTDESK_CODE: ${{ vars.CLOUDRDP_RUSTDESK_CODE }}" in wf_txt)
 
     # ---------------- 收尾 ----------------
     httpd.shutdown()

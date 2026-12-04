@@ -716,7 +716,7 @@ env:
 
 ```bat
 workbench\start.cmd            :: 双击启动，自动开浏览器 http://127.0.0.1:8899
-python workbench\selftest.py   :: 离线自测（632 项）
+python workbench\selftest.py   :: 离线自测（675 项）
 ```
 
 | 面板 | 内容 |
@@ -1790,7 +1790,7 @@ POST 内容正确 / 返回后清标记并提示「已同步到池子」/ 失败�
 账号表「实时监测」列多了 **私有/公开** 徽标（私有还显示「本月 N 分」）。
 
 #### 验证
-- `selftest.py` **632 PASS / 0 FAIL**（本批 T533–T538）
+- `selftest.py` **675 PASS / 0 FAIL**（全量，含本批 T581–T595 StarDesk）
 - `pool-lib.ps1` / `pool-coordinator.ps1` 过 `[Parser]::ParseFile` 语法校验 + 四个新函数确认可加载
 - **额度算法用真实数据核对**：hub 本月 114 条 run、Σ12793 分钟 → ×2 = **25586 计费分钟**（> 阈值 1800 ✅）
 - **可见性徽标**用真实 `/api/accounts` 跑 `renderAccounts()`：私有 → 「私有 · 本月 1234 分」（黄）、公开 → 「公开」，4 项断言全过
@@ -1829,51 +1829,69 @@ POST 内容正确 / 返回后清标记并提示「已同步到池子」/ 失败�
 **验证**：两个 ps1 通过 PSParser 语法检查；selftest 新增 T559-T565，全量 659 PASS / 0 FAIL（同时把 T525 的 acc-7 断言改为「存在即必须 disabled」，适配工作台自动部署）。
 
 
-### 34. UU远程收费 → 换 RustDesk + Tailscale 直连（v1.6.19）
+### 34. UU远程收费 → 换 StarDesk（设备 ID + 验证码，v1.6.20）
 
-**背景**：UU远程（网易 GameViewer）开始收费。RustDesk 开源免费，且与 Tailscale 组合后可让画面数据走 Tailscale 的 WireGuard 加密网络、优先直连，不必经过任何远程软件厂商的中继服务器。
+**背景**：UU远程（网易 GameViewer）开始收费。StarDesk 的 **Remote Assist** 提供同款模型 —— 被控端开「远程支持 → 开始会话」，把「设备 ID + 验证码」发给主控端，主控端输入即连，**不需要两边登录同一个账号**，也不需要额外组网。
 
-**架构（教程核心）**：
+**架构**：
 
 ```text
 主控端（手机/电脑）
-  └─ Tailscale（100.x 虚拟网 + NAT 打洞 + DERP 兜底）
-       └─ RustDesk（只传画面/控制，direct-server=Y + TCP 21118）
+  └─ StarDesk 客户端 →「远程支持」→ 输入 设备 ID + 验证码
+       └─ StarDesk 官方通道（自动打洞，打不通走中继）
             └─ 云机（账户 a 的控制台会话）
 ```
 
-- **Tailscale 负责组网**：给设备分 100.x.x.x 地址，负责 NAT 穿透（打洞）；打不通才走 DERP 中继。
-- **RustDesk 负责画面/控制**：开「允许 IP 直接访问」后，主控端直接填 `100.x IP` 连接，画面走 Tailscale 加密通道，**不经 RustDesk 官方服务器**。
-- **直连判断**：`tailscale ping <目标>`，看到 `100.x` 地址 = 直连（延迟 30~40ms）；看到 `DERP` = 中继（500~900ms，会卡）。直连条件受 UDP/IPv6/NAT 影响；双端 IPv6 更容易直连。
+**和上一代远程方案的关键差异**（改这段前必读）：
+
+| 维度 | 旧（带 CLI 的远程工具 + Tailscale 直连） | 新（StarDesk Remote Assist） |
+|---|---|---|
+| 取码入口 | 官方 CLI `--get-id` / `--password` | **无公开 CLI**，只能读配置 / 读界面 |
+| 凭据形态 | 固定密码（长期有效） | **验证码是会话级/一次性**，重启 StarDesk 就重生成 |
+| 依赖 | 双端先连同一个 Tailscale 网络 | 无需组网，直连官方通道 |
+| 自动化难度 | 低（CLI 直写） | 高（三级降级探测，全失败也只是 PARTIAL） |
+
+**取码三级降级**（任何一级成功即停，全失败**绝不阻断开机**）：
+
+| 级别 | 函数 | 做法 |
+|---|---|---|
+| ① 配置探测 | `Read-StarDeskIdentityFromConfig` | 扫 `%APPDATA%` / `%LOCALAPPDATA%` / `%LOCALAPPDATA%\Programs` / `systemprofile` / `LocalService` / `%PROGRAMDATA%` 下的 StarDesk 目录，只读 `json/ini/toml/conf/cfg`；JSON 解析失败再正则兜底 |
+| ② 剪贴板探测 | `Invoke-StarDeskCopyProbe` | 用 UI Automation 找主窗口里的「复制 / 分享 / Copy / Share」按钮并 `Invoke`，再读剪贴板，从复制的原文里正则抠 ID + 验证码。**这条最贴近官方行为**（官方帮助中心就是让你点「复制」再发给对方） |
+| ③ 控件树探测 | `Read-StarDeskIdentityFromUia` | 遍历 UIA 控件树，取 `Name`/`AutomationId` 含「验证码 / Verification Code」的 `Text` 控件的相邻文本，或 `ValuePattern.Value` |
+
+**安装分层**（全 fail-soft）：已装？多候选路径 + `Depth 3` 有界扫描 → 跳过；否则 `winget install --id Stardesk.Stardesk --exact --silent`（已是最新版退出码 `-1978335189` 也算成功）；winget 失败且配了 `CLOUDRDP_STARDESK_URL` → 下载官方包 + NSIS `/S`（**不用 `-Wait`**：NSIS 在 SYSTEM / session 0 下主进程可能不退出，改为轮询 exe 落盘）；最后拉起主程序（UIA 必须有窗口）。
 
 **开机流程落点**：
 
 | 步骤 | 变化 |
 |---|---|
-| 0c1 | 由 `install-uu-remote.ps1` 改为 `install-rustdesk.ps1`：GitHub Releases 取最新包 → `--silent-install` 装系统服务 → `--password a1234567` 设固定密码 → `--get-id` 取设备 ID → 写服务级 `RustDesk2.toml` 的 `direct-server='Y'` + 端口 `21118` → 重启服务生效 |
-| 0e 邮件 | 新增「备用通道（RustDesk）」段：机器 / Tailscale IP / 设备 ID / 固定密码 / 直连用法；UU 段保留（UU 延后安装后仍会写 `uu-remote.json`） |
-| 第 10 步 | `reinstall-apps.ps1` 数据恢复完成后，**延后安装 UU远程**（`-NoMail`），与云盘数据一起恢复；装不上不影响 RDP / RustDesk 主通道 |
-| 会话交接 | `session-lib.ps1` / `session-handover.ps1` / `CloudRDP-UUHandover` 全部保持不变（RustDesk 与 UU 同为「屏幕镜像」工具，交接逻辑通用） |
+| 0c1 | 新建 `install-stardesk.ps1`：装 → 启 → 三级降级取码 → 打印 / 写状态 / 桌面 txt |
+| 0e 邮件 | 「备用通道」段改为 StarDesk（机器 / 设备 ID / 验证码 / 会话级提示），**并进同一封**（139 对近似重复邮件只投一封） |
+| 第 10 步 | `reinstall-apps.ps1` 数据恢复完成后，**延后安装 UU远程**（`-NoMail`），与云盘数据一起恢复；装不上不影响 RDP / StarDesk 主通道 |
+| 会话交接 | `session-lib.ps1` / `session-handover.ps1` / `CloudRDP-UUHandover` 全部不变（StarDesk 与 UU 同为「屏幕镜像」工具，交接逻辑通用） |
 
-**连接信息**（Actions 日志 + 0e 邮件 + 桌面 `_CloudRDP_RustDesk连接信息.txt` 三处）：
+**连接信息**（Actions 日志 + 0e 邮件 + 桌面 `_CloudRDP_StarDesk连接信息.txt` 三处）：
 - 账户：`a`；机器：Tailscale 主机名 + 100.x IP（不是随机 `runnervmXXXX`）
-- 固定密码：`a1234567`（仓库变量 `CLOUDRDP_RUSTDESK_CODE` 可覆盖；8~16 位含字母数字）
-- 状态文件：`_stateustdesk.json`（含 `state / deviceId / password / tailscaleIp / directServer`）
+- 设备 ID + 验证码：`codeSource` 标明来自 `config` / `clipboard` / `uia` / `none`
+- 状态文件：`_state` 下的 `stardesk.json`（含 `state / deviceId / verificationCode / codeSource / version`）
 
-**主控端怎么用**：① 装 RustDesk 客户端（官网 rustdesk.com）；② 连上同一个 Tailscale 网络；③ 填云机的 `100.x IP`；④ 输固定密码 `a1234567`。若提示「连接未加密」，是 RustDesk 只看到外层 Tailscale 传输、不了解内部已 WireGuard 加密，属正常现象。
+**主控端怎么用**：① 装 StarDesk 客户端；② 打开「远程支持」；③ 输入上面的「设备 ID + 验证码」。
+**验证码是会话级的** —— 重启或刷新 StarDesk 后会变，连不上就回机器重看（这句已写进邮件正文，避免被当成失效）。
 
-**固定密码 / 直连配置位置**：服务运行时配置在 `C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config\RustDesk2.toml`（找不到回退 `%APPDATA%\RustDesk\config\`）；脚本通过官方 CLI `--password` / `--get-id` 写凭据，再直接改 toml 的 `[options]` 开直连。改完必须重启 RustDesk 服务。
+**SYSTEM 任务的两个坑**（真机踩过）：
+1. 脚本内部再嵌套建 SYSTEM 任务，在 GHA 的 job object 里起不来 → 白等满 20 分钟超时。必须把 SYSTEM 提到 **step 层**。
+2. **SYSTEM 任务不继承 step 的 env** → 包装脚本里必须显式 `$env:XXX = '...'` 赋值，否则 `CLOUDRDP_SYS_DIR` / `GITHUB_ENV` / `CLOUDRDP_STARDESK_URL` 全是空，状态 JSON 写到 `C:\` 根、`STARDESK_*` 透出静默失效。
 
-**验证**：`workbench/selftest.py` T569–T577 钉死 RustDesk 安装/密码/直连/状态/邮件/UU 延后铁律；真机派发 run 后读 `_stateustdesk.json` 确认 `state=OK`、`directServer=Y`。
+**验证**：`workbench/selftest.py` T581–T594 钉死 StarDesk 安装分层 / 三级降级 / 环境透出 / 邮件段 / 会话级提示 / fail-soft / 旧方案零残留；真机派发 run 后读 `_state` 下的 `stardesk.json` 确认 `state=OK`（或 `PARTIAL` + `codeSource=none` 时按提示到机器上看）。
 
 ## 五、目录结构
 
 ```
 cloud-rdp/
-├── .github/workflows/windows-rdp.yml   # 主工作流（26 步，见下表）
+├── .github/workflows/windows-rdp.yml   # 主工作流（28 步，见下表）
 ├── workbench/                          # 【新】GitHub 虚拟机管理工作台（本机仪表盘，Python 标准库零依赖）
 │   ├── server.py                       #   后端：HTTP 服务 + 全部 API
-│   ├── selftest.py                     #   离线自测（632 项）
+│   ├── selftest.py                     #   离线自测（675 项）
 │   ├── start.cmd                       #   双击启动（※纯 ASCII，见 workbench/README.md）
 │   ├── config.example.json             #   配置样例（复制成 config.json）
 │   └── static/                         #   前端：index.html / styles.css / app.js

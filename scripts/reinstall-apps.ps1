@@ -339,10 +339,10 @@ if ($SkipUserData) {
 }
 
 # ---------------------------------------------------------------- UU远程延后安装（2026-12-03：收费，改为与数据一起恢复）
-# 为什么在这里：UU远程已收费，0c1 不再早装（那里换成免费开源 RustDesk）。
+# 为什么在这里：UU远程已收费，0c1 不再早装（那里换成免费 StarDesk）。
 # 但 UU 仍是「能上网就能连」的兜底通道，所以延后到这一步——和云盘数据恢复一起装。
 # 数据已恢复到位后，UU 的设备身份（ProgramData\Netease\GameViewer）也在，装完即可用。
-# 全程 fail-soft：装不上不影响 RDP / RustDesk 主通道。
+# 全程 fail-soft：装不上不影响 RDP / StarDesk 主通道。
 try {
     $uuInstaller = Join-Path $PSScriptRoot 'install-uu-remote.ps1'
     if (Test-Path -LiteralPath $uuInstaller) {
