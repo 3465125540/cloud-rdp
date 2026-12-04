@@ -3131,6 +3131,9 @@ def main():
           "CloudRDP-RustDesk-0c1" in wf_txt
           and "New-ScheduledTaskPrincipal -UserId 'SYSTEM'" in wf_txt
           and "Start-ScheduledTask" in wf_txt and "rd-0c1.out" in wf_txt)
+    check("T580 ★ 0c1 等待条件必须是 EXIT= 完成标记（*> 一启动就建空文件，只判 Test-Path 会提前放行 → 邮件缺 ID/密码）",
+          "Select-String -LiteralPath $rdOut -Pattern \"^EXIT=\"" in wf_txt
+          and "rdDone" in wf_txt and "-lt 900" in wf_txt)
     check("T572 ★ 直连配置（教程核心）：direct-server='Y' + direct-access-port=21118 + 服务级 RustDesk2.toml + 重启服务",
           "direct-server" in _rd and "= 'Y'" in _rd and "direct-access-port" in _rd
           and "RustDesk2.toml" in _rd and "ServiceProfiles\\LocalService" in _rd

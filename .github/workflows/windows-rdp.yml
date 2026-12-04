@@ -382,7 +382,10 @@ jobs:
           $pri = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
           Register-ScheduledTask -TaskName 'CloudRDP-RustDesk-0c1' -Action $act -Principal $pri -Force | Out-Null
           Start-ScheduledTask -TaskName 'CloudRDP-RustDesk-0c1'
-          for ($i = 0; $i -lt 900; $i++) { Start-Sleep -Seconds 1; if (Test-Path $rdOut) { Start-Sleep -Seconds 3; break } }
+          # ★ 等待条件是包装脚本末尾的 EXIT= 完成标记（*> 重定向在任务一启动就建空文件，
+          #   只判 Test-Path 会 6 秒误判完成 → 0e 发邮件时 rustdesk.json 还没落盘，邮件缺 ID/密码。
+          $rdDone = $false
+          for ($i = 0; $i -lt 900; $i++) { Start-Sleep -Seconds 1; if ((Test-Path $rdOut) -and (Select-String -LiteralPath $rdOut -Pattern "^EXIT=" -Quiet)) { $rdDone = $true; break } }
           Unregister-ScheduledTask -TaskName 'CloudRDP-RustDesk-0c1' -Confirm:$false -ErrorAction SilentlyContinue
           if (Test-Path $rdOut) { Get-Content -LiteralPath $rdOut } else { Write-Host '[0c1] SYSTEM 任务未产出输出（已到等待上限）' }
       - name: 0b2. 会话归属校正（控制台交给 a）+ 装 SYSTEM 交接任务 + 桌面「切到 UU远程」快捷方式 + 无感自动交接
