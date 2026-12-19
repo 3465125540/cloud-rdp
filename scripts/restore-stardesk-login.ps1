@@ -78,7 +78,12 @@ try {
     if (Test-Path -LiteralPath $src1) {
         $dst1 = Join-Path $env:ProgramData 'StarDesk'
         New-Item -ItemType Directory -Force -Path $dst1 -ErrorAction SilentlyContinue | Out-Null
-        & robocopy $src1 $dst1 /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP 2>&1 | Out-Null
+        # ★ 不带 remote_assist_code.ini：那是「这台机器自己的」远程协助码（id / 临时码 / 固定密码）。
+        #   搬过去会让云机和导出机共用同一个协助码身份（连接会撞车）。
+        #   云机必须自己生成 id —— 新 id 的 entropy 会由服务端下发、客户端登录后缓存，
+        #   随后 install-stardesk.ps1 用它写固定密码。
+        #   带过去的只有：user_info.ini（token / deviceId / userId）、config.ini（uuid）、cache\（entropy 表）。
+        & robocopy $src1 $dst1 /E /R:2 /W:1 /XF remote_assist_code.ini /NFL /NDL /NJH /NJS /NP 2>&1 | Out-Null
         L ("ProgramData 还原 rc=" + $LASTEXITCODE)
         if ($LASTEXITCODE -lt 8) { $ok++ }
     }

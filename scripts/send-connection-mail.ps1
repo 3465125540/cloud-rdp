@@ -91,15 +91,18 @@ try {
         $s = Get-Content -LiteralPath $sdJson -Raw -Encoding UTF8 | ConvertFrom-Json
         $sdId = if ($s.numberId) { [string]$s.numberId } else { '' }
         $sdPw = if ($s.password) { [string]$s.password } else { '' }
+        $sdKind = if ($s.passwordKind) { [string]$s.passwordKind } else { '' }
         if ($sdId -or $sdPw) {
             $sdLines = @(
                 ''
                 '备用通道（StarDesk，主通道连不上时用）：'
                 "  机器     : $($s.machine)"
-                "  设备 ID  : $(if ($sdId) { $sdId } else { '(未取到，需登录 StarDesk 账号)' })"
-                "  固定密码 : $(if ($sdPw) { $sdPw } else { '(未设置)' })"
+                "  设备 ID  : $(if ($sdId) { $sdId } else { '(界面数字 ID 不落盘，云机无头取不到)' })"
+                $(if ($sdKind -eq 'temp') { "  临时验证码 : $sdPw（本次开机有效）" }
+                  else { "  固定密码 : $(if ($sdPw) { $sdPw } else { '(未取到)' })" })
                 ''
-                '怎么用：装 StarDesk → 远程支持 → 输入「设备 ID」+「固定密码」。'
+                '怎么用：主控端 StarDesk 登录同一账号 → 设备列表里点这台机器 → 输入上面的验证码。'
+                '（设备 ID 在云机界面的「远程支持」页上；用设备列表连接不需要它。）'
             )
         }
     }

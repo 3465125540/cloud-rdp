@@ -367,6 +367,10 @@ jobs:
           MAIL_CC: ${{ secrets.MAIL_CC }}
           # 官方安装包直链（可选）：默认用脚本内置的 1.4.2 直链；仓库变量可覆盖。
           CLOUDRDP_STARDESK_URL: ${{ vars.CLOUDRDP_STARDESK_URL }}
+          # ★ StarDesk 登录凭证包（base64 的 zip）：有桌面的机器登录一次后用
+          #   scripts/export-stardesk-login.ps1 导出，存成这个 Secret。
+          #   有了它，全新云机也能用保存的 token 自动登录，不用再收邮箱验证码。
+          CLOUDRDP_STARDESK_LOGIN: ${{ secrets.CLOUDRDP_STARDESK_LOGIN }}
         run: |
           # ★ 为什么用 SYSTEM 跑：per-machine 装到 C:\Program Files\StarDesk，
           #   服务（StarDeskService）也以 SYSTEM 身份注册；脚本内部再用安装目录自带的
@@ -382,6 +386,18 @@ jobs:
           $sdOut    = Join-Path $env:RUNNER_TEMP 'sd-0c1.out'
           $sdWrap   = Join-Path $env:RUNNER_TEMP 'sd-0c1-wrap.ps1'
           Remove-Item $sdOut, $sdWrap -Force -ErrorAction SilentlyContinue
+          # ★ 登录凭证落盘：Secret → <sysdir>\_state\stardesk-login.zip，必须在启动 SYSTEM 任务之前。
+          #   已存在就不覆盖（云机自己回存的包可能更新）；脚本里「本机没有 token 才还原」。
+          $sdZip = Join-Path $env:CLOUDRDP_SYS_DIR '_state\stardesk-login.zip'
+          if ($env:CLOUDRDP_STARDESK_LOGIN -and -not (Test-Path $sdZip)) {
+            try {
+              New-Item -ItemType Directory -Force -Path (Split-Path -Parent $sdZip) | Out-Null
+              [System.IO.File]::WriteAllBytes($sdZip, [Convert]::FromBase64String($env:CLOUDRDP_STARDESK_LOGIN))
+              Write-Host '[0c1] 登录凭证包已从 Secret 写入 _state\stardesk-login.zip'
+            } catch { Write-Host "[0c1] 登录凭证包写入失败：$($_.Exception.Message)" -ForegroundColor Yellow }
+          } elseif (-not $env:CLOUDRDP_STARDESK_LOGIN) {
+            Write-Host '[0c1] 未配置 Secret CLOUDRDP_STARDESK_LOGIN：全新云机的 StarDesk 会停在登录页' -ForegroundColor Yellow
+          }
           @(
             '$ErrorActionPreference = "Continue"'
             ('$env:CLOUDRDP_SYS_DIR = "' + [string]$env:CLOUDRDP_SYS_DIR + '"')

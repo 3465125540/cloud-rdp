@@ -18,7 +18,8 @@
 
   提取内容（4 处，缺一不可）：
     · C:\ProgramData\StarDesk\user_info.ini        ← token / deviceId / userId（核心）
-    · C:\ProgramData\StarDesk\remote_assist_code.ini ← 数字设备 ID（id=8 位十六进制）
+    · C:\ProgramData\StarDesk\cache\config_<userId>.json ← DPAPI entropy 对照表（2.0.1 才有，固定密码靠它）
+    · （remote_assist_code.ini 只读出来展示：id 是 8 位十六进制内部码，不是界面上的设备 ID）
     · C:\ProgramData\StarDesk\config.ini / user_setting.ini / channel_data.json
     · %LOCALAPPDATA%\StarDesk\setting_<userId>.ini  ← 登录态标记
 
@@ -76,15 +77,15 @@ try {
 
 # ---- 2. 数字设备 ID ----
 $ac = Join-Path $pd 'remote_assist_code.ini'
-$numId = ''
+$hexCode = ''
 if (Test-Path -LiteralPath $ac) {
     $sect = ''
     foreach ($ln in (Get-Content -LiteralPath $ac -Encoding UTF8 -ErrorAction SilentlyContinue)) {
         $s = ([string]$ln).Trim()
         if ($s -match '^\[(.+)\]$') { $sect = $Matches[1]; continue }
-        if ($s -match '^id=(.+)$')  { $numId = $Matches[1].Trim() }
+        if ($s -match '^id=(.+)$')  { $hexCode = $Matches[1].Trim().ToUpper() }
     }
-    Say ("数字设备ID = {0}（section={1}）" -f $numId, $sect)
+    Say ("内部码(id) = {0}（section={1}；不是界面设备 ID）" -f $hexCode, $sect)
 }
 
 # ---- 3. 打包 ----
@@ -92,16 +93,18 @@ $stage = Join-Path ([System.IO.Path]::GetTempPath()) ('sdlogin-' + [guid]::NewGu
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
 try {
+    # /MAX:256KB：LocalAppData 里有一张 862KB 的运营图片，与登录无关；去掉后整包只有几 KB，
+    #           才能塞进 GitHub Secret（上限 48KB）让工作流每次开机自动投放。
     $d1 = Join-Path $stage 'ProgramData_StarDesk'
     New-Item -ItemType Directory -Force -Path $d1 | Out-Null
-    & robocopy $pd $d1 /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP 2>&1 | Out-Null
+    & robocopy $pd $d1 /E /R:1 /W:1 /MAX:262144 /NFL /NDL /NJH /NJS /NP 2>&1 | Out-Null
     Say ("ProgramData 复制 rc=" + $LASTEXITCODE)
 
     $la = Join-Path $env:LOCALAPPDATA 'StarDesk'
     if (Test-Path -LiteralPath $la) {
         $d2 = Join-Path $stage 'LocalAppData_StarDesk'
         New-Item -ItemType Directory -Force -Path $d2 | Out-Null
-        & robocopy $la $d2 /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP 2>&1 | Out-Null
+        & robocopy $la $d2 /E /R:1 /W:1 /MAX:262144 /NFL /NDL /NJH /NJS /NP 2>&1 | Out-Null
         Say ("LocalAppData 复制 rc=" + $LASTEXITCODE)
     }
 
@@ -112,13 +115,13 @@ try {
         "  导出时间   : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
         "  导出机器   : $env:COMPUTERNAME"
         "  deviceId   : $deviceId"
-        "  数字设备ID : $numId"
+        "  内部码(id) : $hexCode（十六进制，不是界面上的设备 ID）"
         "  userId     : $userId"
         "  token 长度 : $($token.Length)"
         ""
         "  还原方法：解压后把 ProgramData_StarDesk\* 覆盖到目标机 C:\ProgramData\StarDesk\"
         "            把 LocalAppData_StarDesk\* 覆盖到目标机 %LOCALAPPDATA%\StarDesk\"
-        "            **必须在主程序启动前**覆盖（运行中文件被独占）"
+        "            **必须在主程序启动前**覆盖；还原脚本会跳过 remote_assist_code.ini（各机器用自己的协助码）"
         ""
         "  注意：remote_assist_code.ini 里的 code 是 DPAPI 密文，跨机无效，"
         "        目标机会自己重新生成；能跨机带过去的是 token / deviceId。"
@@ -134,7 +137,7 @@ try {
     Write-Host ""
     Write-Host "==========================================" -ForegroundColor Green
     Write-Host "  StarDesk 登录态已导出" -ForegroundColor Cyan
-    Write-Host "  设备 ID    : $numId" -ForegroundColor Yellow
+    Write-Host "  内部码(id) : $hexCode（十六进制；界面设备 ID 不落盘）" -ForegroundColor Yellow
     Write-Host "  deviceId   : $deviceId" -ForegroundColor DarkGray
     Write-Host "  userId     : $userId" -ForegroundColor DarkGray
     Write-Host "  包         : $OutZip" -ForegroundColor Yellow

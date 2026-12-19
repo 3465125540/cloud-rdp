@@ -3126,13 +3126,13 @@ def main():
     check("T581 ★ 新建 install-stardesk.ps1（设备 ID 通道，与 UU远程 同款）",
           _os.path.exists(_sd_path))
     _sd = open(_sd_path, encoding="utf-8-sig").read() if _os.path.exists(_sd_path) else ""
-    check("T582 ★ 安装走官方 1.4.2 直链 + NSIS /S（winget 的 1.0.5 会被强制升级，只作兜底）",
-          "StarDesk_Setup_1.4.2" in _sd and "'/S'" in _sd
+    check("T582 ★ 安装走官方 2.0.1 直链 + NSIS /S（winget 的 1.0.5 会被强制升级，只作兜底）",
+          "StarDesk_Setup_v2.0.1.283.exe" in _sd and "'/S'" in _sd
           and "Install-StarDeskViaWinget" in _sd and "-1978335189" in _sd)
-    check("T583 ★ 设备身份从 remote_assist_code.ini 读：id（纯数字设备 ID）+ customize_code（固定密码）",
-          "remote_assist_code.ini" in _sd and "'id', 'assist_id'" in _sd
-          and "customize_code" in _sd and "Get-StarDeskIdentityFromIni" in _sd
-          and "Read-IniValue" in _sd)
+    check("T583 ★ 设备身份从 remote_assist_code.ini 读：id（十六进制内部码 hexId）+ customize_code / verify_type",
+          "remote_assist_code.ini" in _sd and "customize_code" in _sd
+          and "Get-StarDeskIdentityFromIni" in _sd and "Read-IniValue" in _sd
+          and "hexId" in _sd)
     check("T584 ★ 固定密码：DPAPI(LocalMachine) 加密写 customize_code + verify_type=2（仅自定义码）",
           "Protect-StarDeskCode" in _sd and "DataProtectionScope]::LocalMachine" in _sd
           and "Set-StarDeskFixedCode" in _sd and "'verify_type'" in _sd
@@ -3162,68 +3162,80 @@ def main():
     check("T592 ★ fail-soft：脚本永远 exit 0 + 默认不发信（0e 合并）",
           _sd.rstrip().endswith("exit 0") and "-not $Mail" in _sd)
 
-    # ★ 登录态持久化（2026-12-04 用户要求「登录后保存好 cookie，不要每次都重新验证」）
-    #   云机每次开机都是全新 VM → 不持久化就永远要重新登录。
-    #   StarDesk 登录态在 WebView2 的 Cookies 里（用户级 AppData\Local\StarDesk\EBWebView）。
-    check("T600 ★ 登录态：检测 WebView2 Cookies（EBWebView）+ 备份/还原函数齐备",
-          "function Get-StarDeskWebViewDirs" in _sd
-          and "function Get-StarDeskLoginState" in _sd
-          and "function Backup-StarDeskLoginState" in _sd
-          and "function Restore-StarDeskLoginState" in _sd
-          and "EBWebView" in _sd and "Network\\Cookies" in _sd)
-    check("T601 ★ 还原必须在主程序启动**之前**（主程序跑起来后 Cookies 被独占，robocopy 必失败）",
-          _sd.index("Restore-StarDeskLoginState -Src $loginDir")
-          < _sd.index("$sessionId = Start-StarDeskInteractive"))
-    check("T602 ★ 登录态字段进状态 JSON：signedIn / loginCookies / loginBackedUp / loginDir",
-          "signedIn" in _sd and "loginCookies" in _sd
-          and "loginBackedUp" in _sd and "loginDir" in _sd)
+    # ★★ 登录凭证复用 + entropy 固定密码 + 设备 ID 口径（2026-12-19 实测重写）
+    #   纠正三个历史错误：
+    #   ① 登录凭证是 user_info.ini 的 token，不是 Cookie（StarDesk 不生成 WebView2 Cookies）
+    #   ② remote_assist_code.ini 的 id 是十六进制内部码，不是界面上的「设备 ID」
+    #     （界面设备 ID 是 9 位纯数字、显示成 661 550 226，不落盘）
+    #   ③ 固定密码密文带应用私有 entropy = UTF-8("<id>-<GUID>")，表在 cache\config_<userId>.json
     _snap = ""
     try:
         _snap = open(_os.path.join(repo_dir, "scripts", "snapshot-config.json"),
                      encoding="utf-8-sig").read()
     except Exception:
         pass
-    check("T603 ★ 快照清单收录 C:\\ProgramData\\StarDesk（不收录 = 每次开机都是全新设备）",
+    check("T600 ★ 登录凭证只认 token：有 Test-StarDeskToken；WebView/Cookie 那套已彻底移除",
+          "function Test-StarDeskToken" in _sd
+          and "Get-StarDeskWebViewDirs" not in _sd and "EBWebView" not in _sd
+          and "Network\\Cookies" not in _sd)
+    check("T601 ★ 登录凭证还原在主程序启动之前，且只在「本机没有 token」时才做（有就不盖）",
+          _sd.index("$rst = Join-Path $PSScriptRoot 'restore-stardesk-login.ps1'")
+          < _sd.index("$sessionId = Start-StarDeskInteractive")
+          and "if (Test-StarDeskToken $uiFile) {" in _sd and "$restoredBy = 'present'" in _sd)
+    check("T602 ★ 状态 JSON 带 signedIn / passwordKind / hexId / loginExported / entropyFound / iniSections",
+          all(k in _sd for k in ("signedIn", "passwordKind", "hexId", "loginExported",
+                                 "entropyFound", "iniSections"))
+          and "loginCookies" not in _sd)
+    check("T603 ★ 快照清单收录 C:\\ProgramData\\StarDesk（登录凭证 + entropy 缓存随快照走）",
           "ProgramData\\\\StarDesk" in _snap or "ProgramData\\StarDesk" in _snap)
-
-    # ★ 登录态人工保存脚本（2026-12-04 实测：后台无法代替人登录）
-    #   证据：无头会话 SetCursorPos 恒回 (0,0)、GetWindowRect/ClientRect 都是 0x0
-    #   → 没有输入队列，鼠标/键盘/UIA/PostMessage 全部注入无效。
-    #   所以「登录」只能人通过 RDP 做，脚本负责把 cookie 存下来。
-    _sl_path = _os.path.join(repo_dir, "scripts", "save-stardesk-login.ps1")
-    check("T604 ★ 新增 save-stardesk-login.ps1（人工登录后自动捕获 cookie）",
-          _os.path.exists(_sl_path))
-    _sl = open(_sl_path, encoding="utf-8-sig").read() if _os.path.exists(_sl_path) else ""
-    check("T605 ★ 保存脚本：-Watch 轮询 + 空库阈值（<20KB 视为未登录）+ robocopy /E 合并",
-          "-Watch" in _sl and "IntervalSeconds" in _sl
-          and "20480" in _sl and "/E /R:1 /W:1" in _sl)
-    check("T606 ★ 0c1 在未登录时自动挂后台监听（RDP 登录后 30 秒内落盘）",
-          "save-stardesk-login.ps1" in _sd and "-Watch" in _sd
-          and "已启动登录态监听" in _sd)
-
-    # ★ 登录态跨机迁移（2026-12-04 实测：token 跨机有效，DPAPI 密文无效）
-    #   本机登录 → 导出 token → 云机还原 → 主程序 is_login_success:1 自动登录
+    check("T604 ★ ini 按段解析且取最后一个段（应用失效时会在末尾追加新段，取第一个会读到过期 id）",
+          "function Read-StarDeskAssistIni" in _sd
+          and "$secs[$secs.Count - 1]" in _sd)
+    check("T605 ★ ID 口径：ini 的 id 当十六进制内部码 hexId，不再用纯数字正则冒充设备 ID",
+          "'^[0-9A-F]{6,12}$'" in _sd and "'^\\d{6,12}$'" not in _sd
+          and "不是设备 ID" in _sd)
+    check("T606 ★ entropy：读 cache\\config_<userId>.json 对照表，并用它加密固定密码",
+          "function Get-StarDeskEntropyMap" in _sd and "remote_assist_entropy_202506" in _sd
+          and "Protect-StarDeskCode $Code $entropy" in _sd)
+    check("T607 ★ 写 ini 无 BOM（带 BOM 时首行段名认不出 → 应用当配置不存在、追加新段）",
+          "UTF8Encoding($false)" in _sd and "Write-StarDeskTextNoBom $ini" in _sd)
+    check("T608 ★ 写固定密码前必须连 StarDeskService 一起停（服务在跑会用内存状态把 ini 写回去）",
+          "Stop-Service -Name 'StarDeskService'" in _sd
+          and _sd.index("                Stop-StarDeskStack")
+          < _sd.index("                $codeSet = Set-StarDeskFixedCode"))
+    check("T609 ★ 写完复核：确认生效才报 OK；没收下就退回临时验证码，不假装成功",
+          "已写入但未能确认" in _sd and "passwordKind = 'temp'" in _sd
+          and "$passwordKind -eq 'custom') { 'OK' }" in _sd)
+    check("T610 ★ 默认安装包 2.0.1.283（entropy 缓存只有 2.0.1 才落盘）",
+          "StarDesk_Setup_v2.0.1.283.exe" in _sd)
+    check("T611 ★ 已登录时把登录凭证回存到 _state\\stardesk-login.zip（下次开机直接复用）",
+          "export-stardesk-login.ps1" in _sd and "loginExported = $true" in _sd)
     _ex = _os.path.join(repo_dir, "scripts", "export-stardesk-login.ps1")
-    _rs = _os.path.join(repo_dir, "scripts", "restore-stardesk-login.ps1")
-    check("T607 ★ 新增 export-stardesk-login.ps1（本机登录后导出 token 包）",
+    check("T612 ★ export-stardesk-login.ps1：读 token，不再把十六进制 id 叫「设备 ID」",
           _os.path.exists(_ex))
     _ext = open(_ex, encoding="utf-8-sig").read() if _os.path.exists(_ex) else ""
-    check("T608 ★ 导出脚本读 user_info.ini 的 token（不是找 Cookies —— 本机根本没生成）",
+    check("T612b ★ 导出脚本：token / user_info.ini / entropy 缓存说明齐备，旧称谓已清",
           "token=" in _ext and "user_info.ini" in _ext
-          and "remote_assist_code.ini" in _ext and "数字设备ID" in _ext)
-    check("T609 ★ 新增 restore-stardesk-login.ps1（停进程 → 覆盖 → 校验 token）",
+          and "remote_assist_entropy" not in _ext.replace("remote_assist_entropy 对照表", "")
+          and "数字设备ID" not in _ext and "entropy 对照表" in _ext)
+    _rs = _os.path.join(repo_dir, "scripts", "restore-stardesk-login.ps1")
+    check("T613 ★ restore-stardesk-login.ps1：先停进程、校验 token、且不带 remote_assist_code.ini",
           _os.path.exists(_rs))
     _rst = open(_rs, encoding="utf-8-sig").read() if _os.path.exists(_rs) else ""
-    check("T610 ★ 还原脚本必须先停进程（运行中 ini 被独占，robocopy 必 rc>=8）",
-          "Kill()" in _rst and "msedgewebview2" in _rst
-          and _rst.index("Kill()") < _rst.index("robocopy $src1"))
-    check("T611 ★ 还原脚本会校验 token，没有就 exit 2（不能假装成功）",
-          "没有 token" in _rst and "exit 2" in _rst)
-    check("T612 ★ 0c1 优先用 stardesk-login.zip 还原，且在主程序启动之前",
-          "stardesk-login.zip" in _sd and "restore-stardesk-login.ps1" in _sd
-          and _sd.index("restore-stardesk-login.ps1") < _sd.index("$sessionId = Start-StarDeskInteractive"))
-    check("T613 ★ 0c1 判定登录态时同时认 token（Cookies 可能不存在，token 才是真相）",
-          "hasToken" in _sd and "user_info.ini 含 token" in _sd)
+    check("T613b ★ 还原脚本细节：Kill() 在 robocopy 之前 / 没 token 就 exit 2 / 排除各机自己的协助码",
+          "Kill()" in _rst and _rst.index("Kill()") < _rst.index("robocopy $src1")
+          and "没有 token" in _rst and "exit 2" in _rst
+          and "/XF remote_assist_code.ini" in _rst)
+    check("T614 ★ 过时的 Cookie 监听脚本已移除（它永远等不到 Cookie）",
+          not _os.path.exists(_os.path.join(repo_dir, "scripts", "save-stardesk-login.ps1"))
+          and "save-stardesk-login" not in _sd)
+    check("T615 ★ 0e 邮件按 passwordKind 区分固定密码/临时验证码，并说明设备 ID 的真实情况",
+          "passwordKind" in cmsg_txt and "设备列表" in cmsg_txt)
+    check("T616 ★ 工作流把 Secret CLOUDRDP_STARDESK_LOGIN 投放成 _state\\stardesk-login.zip（登录凭证每次开机自动到位）",
+          "CLOUDRDP_STARDESK_LOGIN: ${{ secrets.CLOUDRDP_STARDESK_LOGIN }}" in wf_txt
+          and "FromBase64String($env:CLOUDRDP_STARDESK_LOGIN)" in wf_txt
+          and wf_txt.index("FromBase64String($env:CLOUDRDP_STARDESK_LOGIN)")
+          < wf_txt.index("Register-ScheduledTask -TaskName 'CloudRDP-StarDesk-0c1'"))
 
     # ★ BOM 铁律（2026-12-04 真机事故）：0c1 是用 **powershell.exe（5.1）** 跑脚本的。
     #   Windows PowerShell 5.1 读**无 BOM 的 UTF-8** .ps1 会按系统 ANSI（中文机=GBK）解码，
