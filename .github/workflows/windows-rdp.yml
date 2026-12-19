@@ -28,6 +28,10 @@ on:
         description: '接力总时长（分钟）：单 job 上限 6 小时，填 2880 可借接力续到 48 小时。0 = 不接力'
         required: false
         default: '0'
+      tailscale_optional:
+        description: 'Tailscale 失败时仍继续开机（true/false）：true=降级模式，用 StarDesk 备用通道连接（RDP 仅回环）'
+        required: false
+        default: 'false'
       # ---------- 账号池（留空 = 单机模式，行为与历史版本完全一致）----------
       pool_role:
         description: '账号池角色：primary（写139）/standby（只读热备）。留空 = 单机'
@@ -98,6 +102,8 @@ env:
   INPUT_CHINESE: "${{ inputs.chinese }}"
   # 接力：>0 表示本轮跑满后自动触发下一个 run，直到累计够这么多分钟（单 job 上限 6 小时，靠接力续命）
   INPUT_RELAY_MINUTES: "${{ inputs.relay_minutes }}"
+  # Tailscale 降级开关（仅手动触发有效；默认 false = 失败即停，与历史行为一致）
+  INPUT_TAILSCALE_OPTIONAL: "${{ inputs.tailscale_optional }}"
   # ---------- 账号池 ----------
   # pool_role 非空即进入「池模式」。角色由 hub 协调器派发时指定；standby 会读 hub 权威状态自升为主。
   INPUT_POOL_ROLE: "${{ inputs.pool_role }}"
@@ -298,7 +304,26 @@ jobs:
         env:
           TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTHKEY)) { throw "缺少 Secret: TAILSCALE_AUTHKEY" }
+          # 降级模式（workflow_dispatch 输入 tailscale_optional=true）：Tailscale 不可用时
+          # 不中止开机，改用已真机验证的 StarDesk 备用通道连接（固定密码，见 0c1 输出）。
+          # 安全护栏：一旦降级，立即恢复 Windows 防火墙，并把 RDP 限制为仅 127.0.0.1
+          #（0a 为方便 RDP 关了防火墙；没有 Tailscale 就没有内网边界，绝不能把 a/a 暴露到公网）。
+          # 默认 tailscale_optional=false → 行为与历史完全一致（失败即 throw）。
+          function Fail-Tailscale([string]$why) {
+              if ($env:INPUT_TAILSCALE_OPTIONAL -eq 'true') {
+                  Write-Host ("[0c] Tailscale 不可用（" + $why + "）→ tailscale_optional=true 降级继续（StarDesk 备用通道）") -ForegroundColor Yellow
+                  "TS_IP=" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+                  "TAILSCALE_MISSING=1" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+                  try {
+                      Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
+                      Set-NetFirewallRule -DisplayGroup 'Remote Desktop' -RemoteAddress '127.0.0.1' -ErrorAction SilentlyContinue
+                      Write-Host '[0c] 降级护栏已开：Windows 防火墙开启，RDP 仅允许 127.0.0.1（回环）'
+                  } catch { Write-Host ("[0c] 降级护栏设置失败: " + $_.Exception.Message) -ForegroundColor Yellow }
+                  exit 0
+              }
+              throw $why
+          }
+          if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTHKEY)) { Fail-Tailscale "缺少 Secret: TAILSCALE_AUTHKEY" }
           Invoke-WebRequest "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile "C:\tailscale.msi" -UseBasicParsing
           Start-Process msiexec -ArgumentList "/i C:\tailscale.msi /quiet /norestart" -Wait
           Start-Sleep -Seconds 5
@@ -313,7 +338,7 @@ jobs:
           # 用户连机器只认 100.x 裸 IP（见 README），根本不需要 MagicDNS，所以关掉零副作用。
           & $ts up --authkey="$env:TAILSCALE_AUTHKEY" --hostname="github-rdp-server" --accept-dns=false 2>&1 | Out-Host
           if ($LASTEXITCODE -ne 0) {
-              throw "tailscale up 失败（返回码 $LASTEXITCODE）—— 检查 TAILSCALE_AUTHKEY 是否有效/过期"
+              Fail-Tailscale "tailscale up 失败（返回码 $LASTEXITCODE）—— 检查 TAILSCALE_AUTHKEY 是否有效/过期"
           }
 
           # 轮询等 IP 就绪：机器要几秒~几十秒才能拿到 100.x IP（state 从 NoState -> Running）。
@@ -330,7 +355,7 @@ jobs:
           }
           if ([string]::IsNullOrWhiteSpace($ts_ip)) {
               $st = (& $ts status 2>&1 | Out-String)
-              throw ("90 秒内没拿到 Tailscale IP（state={0}）—— 可能 authkey 失效或网络受限" -f $st.Trim())
+              Fail-Tailscale ("90 秒内没拿到 Tailscale IP（state={0}）—— 可能 authkey 失效或网络受限" -f $st.Trim())
           }
           Write-Host "[0c] Tailscale IP: $ts_ip"
           "TS_IP=$ts_ip" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
@@ -559,6 +584,9 @@ jobs:
           Write-Host "==========================================" -ForegroundColor Green
           Write-Host "  >>> RDP 现在就能连（环境仍在后台初始化）<<<" -ForegroundColor Cyan
           Write-Host "  Tailscale IP : $env:TS_IP" -ForegroundColor Yellow
+          if ($env:TAILSCALE_MISSING -eq '1') {
+            Write-Host "  （降级模式：未接入 Tailscale → 用 StarDesk 备用通道连：主控端同账号设备列表 → 固定密码见 0c1 / 桌面 txt）" -ForegroundColor Yellow
+          }
           Write-Host "  Username     : $env:RDP_USER" -ForegroundColor Yellow
           Write-Host "  Password     : $env:RDP_PASSWORD" -ForegroundColor Yellow
           Write-Host "  拿到 IP 耗时 : $elapsed 分钟" -ForegroundColor DarkGray

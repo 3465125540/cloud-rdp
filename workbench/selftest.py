@@ -3236,6 +3236,13 @@ def main():
           and "FromBase64String($env:CLOUDRDP_STARDESK_LOGIN)" in wf_txt
           and wf_txt.index("FromBase64String($env:CLOUDRDP_STARDESK_LOGIN)")
           < wf_txt.index("Register-ScheduledTask -TaskName 'CloudRDP-StarDesk-0c1'"))
+    check("T617 ★ 0c 支持 tailscale_optional 降级（失败不中止 → StarDesk 通道；降级时开防火墙且 RDP 仅回环）",
+          "tailscale_optional:" in wf_txt
+          and "INPUT_TAILSCALE_OPTIONAL" in wf_txt
+          and "function Fail-Tailscale" in wf_txt
+          and "TAILSCALE_MISSING=1" in wf_txt
+          and "Set-NetFirewallRule -DisplayGroup 'Remote Desktop' -RemoteAddress '127.0.0.1'" in wf_txt
+          and "Fail-Tailscale \"tailscale up 失败" in wf_txt)
 
     # ★ BOM 铁律（2026-12-04 真机事故）：0c1 是用 **powershell.exe（5.1）** 跑脚本的。
     #   Windows PowerShell 5.1 读**无 BOM 的 UTF-8** .ps1 会按系统 ANSI（中文机=GBK）解码，
