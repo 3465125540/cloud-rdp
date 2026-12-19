@@ -96,16 +96,34 @@ jobs:
           Unregister-ScheduledTask -TaskName 'CloudRDP-StarDesk-Probe' -Confirm:$false -ErrorAction SilentlyContinue
           if (Test-Path $sdOut) { Get-Content -LiteralPath $sdOut } else { Write-Host '[probe] SYSTEM 任务未产出输出（已到等待上限）' }
 
-      - name: 3. 上传验证产物
+      - name: 3. 收集验证产物到工作区
+        if: always()
+        shell: pwsh
+        run: |
+          # upload-artifact@v4 只允许上传 $GITHUB_WORKSPACE 之下的文件（绝对路径在 D:\cloudrdp-sys
+          # 会报 "rootDirectory ... is not a parent directory"）→ 先拷进工作区的 _probe_out。
+          $out = Join-Path $env:GITHUB_WORKSPACE '_probe_out'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $map = @(
+            @{ s = (Join-Path $env:CLOUDRDP_SYS_DIR '_state\stardesk.json'); d = 'stardesk.json' },
+            @{ s = (Join-Path $env:CLOUDRDP_SYS_DIR '_state\stardesk.log');  d = 'stardesk.log' },
+            @{ s = (Join-Path $env:CLOUDRDP_SYS_DIR '_state\stardesk-info.txt'); d = 'stardesk-info.txt' },
+            @{ s = (Join-Path $env:PUBLIC 'Desktop\_CloudRDP_StarDesk连接信息.txt'); d = 'desktop-info.txt' }
+          )
+          foreach ($m in $map) {
+            if (Test-Path -LiteralPath $m.s) {
+              Copy-Item -LiteralPath $m.s -Destination (Join-Path $out $m.d) -Force
+              Write-Host ("[probe] copied " + $m.s)
+            } else { Write-Host ("[probe] missing " + $m.s) }
+          }
+          Get-ChildItem -LiteralPath $out | ForEach-Object { Write-Host ("[probe] artifact: " + $_.Name + " " + $_.Length + " B") }
+
+      - name: 3b. 上传验证产物
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: stardesk-verify
-          path: |
-            D:\cloudrdp-sys\_state\stardesk.json
-            D:\cloudrdp-sys\_state\stardesk.log
-            D:\cloudrdp-sys\_state\stardesk-info.txt
-            C:\Users\Public\Desktop\_CloudRDP_StarDesk连接信息.txt
+          path: _probe_out
           if-no-files-found: warn
 
       - name: 4. 打印 stardesk.json 关键字段
