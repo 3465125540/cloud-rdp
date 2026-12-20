@@ -36,10 +36,12 @@ on:
         description: 'Tailscale 失败时是否仍继续开机（true=降级：走 StarDesk 备用通道，RDP 仅回环）'
         type: choice
         options:
-          - 'false'
           - 'true'
+          - 'false'
         required: false
-        default: 'false'
+        # ★ 默认 true：当前 TAILSCALE_AUTHKEY 已过期，手动触发若默认 false 会照旧挂在 0c。
+        #   authkey 修好后把它（和仓库变量 CLOUDRDP_TAILSCALE_OPTIONAL）一起改回 false 即可。
+        default: 'true'
       # ---------- 账号池（留空 = 单机模式，行为与历史版本完全一致）----------
       pool_role:
         description: '账号池角色：primary（写139）/standby（只读热备）。留空 = 单机'
