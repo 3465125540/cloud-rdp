@@ -594,19 +594,31 @@ jobs:
             } catch { }
           }
 
+          $degraded = ($env:TAILSCALE_MISSING -eq '1')
           Write-Host ""
           Write-Host "==========================================" -ForegroundColor Green
-          Write-Host "  >>> RDP 现在就能连（环境仍在后台初始化）<<<" -ForegroundColor Cyan
-          Write-Host "  Tailscale IP : $env:TS_IP" -ForegroundColor Yellow
-          if ($env:TAILSCALE_MISSING -eq '1') {
-            Write-Host "  （降级模式：未接入 Tailscale → 用 StarDesk 备用通道连：主控端同账号设备列表 → 固定密码见 0c1 / 桌面 txt）" -ForegroundColor Yellow
+          if ($degraded) {
+            # 降级模式：RDP 已被护栏限制为仅回环（没有 Tailscale 就没有内网边界），
+            # 所以这里**不能**再喊「RDP 现在就能连」，否则用户会拿 mstsc 白试一轮。
+            Write-Host "  >>> 降级模式：用 StarDesk 备用通道连接（环境仍在后台初始化）<<<" -ForegroundColor Yellow
+            Write-Host "  Tailscale IP : (不可用 —— authkey 失效/过期，本轮未接入 tailnet)" -ForegroundColor Yellow
+            Write-Host "  StarDesk     : 主控端登录同一账号 → 设备列表里点这台机器" -ForegroundColor Yellow
+            Write-Host "  固定密码     : 见 0c1 日志 / 公共桌面 _CloudRDP_StarDesk连接信息.txt" -ForegroundColor Yellow
+            Write-Host "  RDP          : 仅回环 127.0.0.1（安全护栏），外部连不上，属预期" -ForegroundColor DarkGray
+          } else {
+            Write-Host "  >>> RDP 现在就能连（环境仍在后台初始化）<<<" -ForegroundColor Cyan
+            Write-Host "  Tailscale IP : $env:TS_IP" -ForegroundColor Yellow
           }
           Write-Host "  Username     : $env:RDP_USER" -ForegroundColor Yellow
           Write-Host "  Password     : $env:RDP_PASSWORD" -ForegroundColor Yellow
           Write-Host "  拿到 IP 耗时 : $elapsed 分钟" -ForegroundColor DarkGray
           Write-Host ""
-          Write-Host "  >> 打开 mstsc，连接上面的 Tailscale IP" -ForegroundColor Magenta
-          Write-Host "  >> 看不到 IP 时：https://login.tailscale.com/admin/machines 找 github-rdp-server*" -ForegroundColor DarkGray
+          if (-not $degraded) {
+            Write-Host "  >> 打开 mstsc，连接上面的 Tailscale IP" -ForegroundColor Magenta
+            Write-Host "  >> 看不到 IP 时：https://login.tailscale.com/admin/machines 找 github-rdp-server*" -ForegroundColor DarkGray
+          } else {
+            Write-Host "  >> 恢复主通道：更新 Secret TAILSCALE_AUTHKEY（Tailscale 后台 → Settings → Keys 生成 Reusable+Ephemeral）后重跑" -ForegroundColor Magenta
+          }
           Write-Host ""
           Write-Host "  [后台仍在进行] 139 挂载 -> C盘瘦身 ∥ 数据拉取（并行）-> 桌面/整机还原 -> 中文环境 -> 软件重装" -ForegroundColor DarkYellow
           Write-Host "    预计 30~60 分钟（取决于 139 云盘速度，实测约 0.45 MB/s）" -ForegroundColor DarkGray
