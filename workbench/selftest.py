@@ -3243,6 +3243,10 @@ def main():
           and "TAILSCALE_MISSING=1" in wf_txt
           and "Set-NetFirewallRule -DisplayGroup 'Remote Desktop' -RemoteAddress '127.0.0.1'" in wf_txt
           and "Fail-Tailscale \"tailscale up 失败" in wf_txt)
+    check("T618 ★ 降级开关用 choice 且判定放宽（run #378：页面填了却传成 false/空 → 开关形同虚设）",
+          "type: choice" in wf_txt
+          and "-in @('true', '1', 'yes', 'on')" in wf_txt
+          and "if ($tsDegrade) {" in wf_txt)
 
     # ★ BOM 铁律（2026-12-04 真机事故）：0c1 是用 **powershell.exe（5.1）** 跑脚本的。
     #   Windows PowerShell 5.1 读**无 BOM 的 UTF-8** .ps1 会按系统 ANSI（中文机=GBK）解码，

@@ -28,8 +28,16 @@ on:
         description: '接力总时长（分钟）：单 job 上限 6 小时，填 2880 可借接力续到 48 小时。0 = 不接力'
         required: false
         default: '0'
+      # ★ 用 choice 而不是自由文本：GitHub 对「没填的布尔型 text 输入」会把字面量 "false"
+      #   当默认值塞进来，但更坑的是 —— 页面上留空 / 只改别的输入时，dispatch 里可能压根不带这个键，
+      #   于是 $env:INPUT_TAILSCALE_OPTIONAL 是空串，与 'true' 比较恒不等 → 降级永不生效（run #378 实测）。
+      #   choice 的默认值一定被带进 inputs，且只可能是 true / false 两个确定值。
       tailscale_optional:
-        description: 'Tailscale 失败时仍继续开机（true/false）：true=降级模式，用 StarDesk 备用通道连接（RDP 仅回环）'
+        description: 'Tailscale 失败时是否仍继续开机（true=降级：走 StarDesk 备用通道，RDP 仅回环）'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
         required: false
         default: 'false'
       # ---------- 账号池（留空 = 单机模式，行为与历史版本完全一致）----------
@@ -309,8 +317,14 @@ jobs:
           # 安全护栏：一旦降级，立即恢复 Windows 防火墙，并把 RDP 限制为仅 127.0.0.1
           #（0a 为方便 RDP 关了防火墙；没有 Tailscale 就没有内网边界，绝不能把 a/a 暴露到公网）。
           # 默认 tailscale_optional=false → 行为与历史完全一致（失败即 throw）。
+          # ★ 判定放宽：接受 true/1/yes/on（大小写不敏感），空串/未定义一律视为 false。
+          #   历史教训：run #378 页面明明勾了降级，日志里 INPUT_TAILSCALE_OPTIONAL: false
+          #   —— 严格 -eq 'true' 一旦遇到空值/异常字面量就直接 throw，等于开关形同虚设。
+          $tsOptional = ([string]$env:INPUT_TAILSCALE_OPTIONAL).Trim().ToLowerInvariant()
+          $tsDegrade  = ($tsOptional -in @('true', '1', 'yes', 'on'))
+          Write-Host ("[0c] tailscale_optional=" + $(if ($tsOptional) { $tsOptional } else { '(空)' }) + " → 降级开关=" + $tsDegrade)
           function Fail-Tailscale([string]$why) {
-              if ($env:INPUT_TAILSCALE_OPTIONAL -eq 'true') {
+              if ($tsDegrade) {
                   Write-Host ("[0c] Tailscale 不可用（" + $why + "）→ tailscale_optional=true 降级继续（StarDesk 备用通道）") -ForegroundColor Yellow
                   "TS_IP=" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
                   "TAILSCALE_MISSING=1" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
