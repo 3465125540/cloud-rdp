@@ -110,8 +110,11 @@ env:
   INPUT_CHINESE: "${{ inputs.chinese }}"
   # 接力：>0 表示本轮跑满后自动触发下一个 run，直到累计够这么多分钟（单 job 上限 6 小时，靠接力续命）
   INPUT_RELAY_MINUTES: "${{ inputs.relay_minutes }}"
-  # Tailscale 降级开关（仅手动触发有效；默认 false = 失败即停，与历史行为一致）
-  INPUT_TAILSCALE_OPTIONAL: "${{ inputs.tailscale_optional }}"
+  # Tailscale 降级开关（默认 false = 失败即停，与历史行为一致）
+  # ★ 三级取值：手动输入的 tailscale_optional → 仓库变量 CLOUDRDP_TAILSCALE_OPTIONAL → 空(=false)。
+  #   为什么要 vars 兜底：定时触发（schedule）根本没有 inputs，authkey 一过期，
+  #   早场/午场两轮就全挂（run #380 就是这种）。设一次仓库变量 = 定时场也能降级开机。
+  INPUT_TAILSCALE_OPTIONAL: "${{ inputs.tailscale_optional || vars.CLOUDRDP_TAILSCALE_OPTIONAL }}"
   # ---------- 账号池 ----------
   # pool_role 非空即进入「池模式」。角色由 hub 协调器派发时指定；standby 会读 hub 权威状态自升为主。
   INPUT_POOL_ROLE: "${{ inputs.pool_role }}"
@@ -317,6 +320,7 @@ jobs:
           # 安全护栏：一旦降级，立即恢复 Windows 防火墙，并把 RDP 限制为仅 127.0.0.1
           #（0a 为方便 RDP 关了防火墙；没有 Tailscale 就没有内网边界，绝不能把 a/a 暴露到公网）。
           # 默认 tailscale_optional=false → 行为与历史完全一致（失败即 throw）。
+          # ★ 取值来源已在 env 层合并（inputs → vars.CLOUDRDP_TAILSCALE_OPTIONAL）。
           # ★ 判定放宽：接受 true/1/yes/on（大小写不敏感），空串/未定义一律视为 false。
           #   历史教训：run #378 页面明明勾了降级，日志里 INPUT_TAILSCALE_OPTIONAL: false
           #   —— 严格 -eq 'true' 一旦遇到空值/异常字面量就直接 throw，等于开关形同虚设。
